@@ -5,9 +5,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The generic KW1281 command set over the suite's block dialog.
 
-Block titles and bodies are the ones KWHack's working implementation uses
-(``KWHack.Core/vendor-kw1281test/BlockTitle.cs`` and ``KW1281Dialog.cs``,
-kw1281test lineage, MIT), not a protocol summary from elsewhere:
+Block titles and bodies are the ones a working implementation uses
+(kw1281test's ``BlockTitle.cs`` and ``KW1281Dialog.cs``, MIT), not a protocol summary from elsewhere:
 
 ======  ======================  ===================================================
 title   name                    body
@@ -181,7 +180,7 @@ class Kw1281Commands:
 
     # -------------------------------------------------------------- coding
     def set_coding(self, coding: int, wsc: int) -> Tuple[bool, List[bytes]]:
-        """Block 0x10 as KWHack sends it: the coding doubled in a 16-bit
+        """Block 0x10 as it is sent: the coding doubled in a 16-bit
         field whose low bit carries bit 16 of the workshop code. The module
         answers with its identification blocks, from which the caller
         verifies the new coding and WSC; ``(accepted, blocks)``."""

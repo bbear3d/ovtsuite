@@ -6,7 +6,7 @@
 """Logging the ZF 6HP28 (GS19) over UDS DIDs, ISO-TP 0x7E1/0x7E9 via the gateway.
 
 The DID set and element widths come from the 6HP28's own DID table and the
-named DIDs from the car's own session (Reference/Logs/VCDS-UDS-Trans.log);
+named DIDs from the car's own session (private reference data);
 these pin the decode (F4xx as SAE J1979 PIDs, named DIDs, RAM DIDs at their
 table width, code-built DIDs raw), the multi-DID read and its fallback, and the
 session end-to-end against a mock UDS link, with no Qt dependency.
@@ -84,7 +84,7 @@ def test_did_groups_round_trip_through_both_log_layouts(tmp_path):
     nm = L.Blocks6hpUds()
     log = LF.DataLog(channels=[nm.channel(0xF40C, 0), nm.channel(0x0407, 3)])
     log.append(datetime(2026, 10, 22, 12, 0, 0), ["750 rpm", "256"])
-    for write, read, name in ((LF.write_kwhack, LF.read_kwhack, "a.csv"),
+    for write, read, name in ((LF.write_native, LF.read_native, "a.csv"),
                               (LF.write_vcds, LF.read_vcds, "b.csv")):
         p = str(tmp_path / name)
         write(p, log)

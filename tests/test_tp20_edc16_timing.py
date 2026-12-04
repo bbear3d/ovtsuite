@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """EDC16 TP 2.0 send pacing (edc16.EDC16_TP20_FAST_TIMING).
 
-The slow CAN write (Reference/Logs/J2534EDC16CANWriteSLOW.txt) sent each
+The slow CAN write (private reference data) sent each
 253-byte TransferData as 37 CAN frames 5 ms apart although the ECU's
 programming-channel A1 (``A1 0F 8A FF 0A FF``) declares 1 ms. These tests drive
 one such block through a fake ECU answering with that A1 and record the call
@@ -95,27 +95,32 @@ def test_shipped_default_is_the_aggressive_level():
         "pace_ecu": True, "send_ms": 0.8, "pace_from_start": True, "backoff_on_flow": True}
 
 
+#: EDC16_TESTER_KEEPALIVE_MS is independent of EDC16_TP20_FAST_TIMING (see its
+#: own comment) -- every edc16_tp20_params() result below carries it.
+_KA = {"tester_keepalive_ms": 550.0}
+
+
 def test_switch_on_paces_at_the_ecu(monkeypatch):
-    assert E.edc16_tp20_params() == {"pace_ecu": True}
-    assert E.edc16_tp20_params("write") == {"pace_ecu": True}
-    assert E.edc16_tp20_params("write_program") == {"pace_ecu": True}
+    assert E.edc16_tp20_params() == {**_KA, "pace_ecu": True}
+    assert E.edc16_tp20_params("write") == {**_KA, "pace_ecu": True}
+    assert E.edc16_tp20_params("write_program") == {**_KA, "pace_ecu": True}
     # a copy: a caller changing it does not change the module's table
     E.edc16_tp20_params()["pace_ecu"] = False
     assert E.EDC16_TP20_LEVELS["ecu"]["pace_ecu"] is True
 
 
 def test_a_read_advertises_1ms(monkeypatch):
-    assert E.edc16_tp20_params("read") == {"pace_ecu": True, "t3_ms": 1.0}
+    assert E.edc16_tp20_params("read") == {**_KA, "pace_ecu": True, "t3_ms": 1.0}
     a0 = TT.Tp20Params(**E.edc16_tp20_params("read")).a0()
     assert a0 == bytes([0xA0, 0x0F, 0x8A, 0xFF, 0x0A, 0xFF])      # ODIS's own A0
     monkeypatch.setattr(E, "EDC16_TP20_FAST_TIMING", False)
-    assert E.edc16_tp20_params("read") == {}
+    assert E.edc16_tp20_params("read") == _KA
     assert not E.can_read_reopen()
 
 
 def test_switch_off_is_the_shared_default(monkeypatch):
     monkeypatch.setattr(E, "EDC16_TP20_FAST_TIMING", False)
-    assert E.edc16_tp20_params() == {}
+    assert E.edc16_tp20_params() == _KA
 
 
 # ------------------------------------------------------- the call pattern

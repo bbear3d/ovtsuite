@@ -5,7 +5,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """EDC15 hardware boot mode (C167 bootstrap loader) flash read/write.
 
-Port of KWHack ``EDC15/Edc15BootModeVM.cs`` + ``docs/BootMode-Protocol.md``.
 The ECU must be powered up with its boot pin bridged: the C167 ROM BSL then
 auto-bauds on a 0x00 byte (28800 baud), answers 0xC5, and takes a 32-byte
 stage-1 which pulls in the monitor. Everything after that is the monitor's

@@ -21,7 +21,7 @@ instead of drifting from it. Run it after changing a dialog; ``build.ps1
 Windows are rendered by the platform's own style (not shown on screen), so run
 it on the machine whose look the help should have. Recipes that need a
 reference file (``ctx.ref("edc16_lq")``, names in ``tools/help_shots/refs.json``)
-are skipped, with a note, when the file is not in Reference/.
+are skipped, with a note, when the file is not in private reference data.
 """
 
 from __future__ import annotations

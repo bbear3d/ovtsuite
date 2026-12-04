@@ -253,7 +253,10 @@ def load_sources(path: str, origin: str = "user") -> Pack:
         body = yamlio.read(fp)
         if body is None:
             continue
-        pack.docs.append(_doc_from_body(body, os.path.relpath(fp, path)))
+        # "/" on every OS: the path goes into the compiled pack, which is
+        # committed and must not differ by the machine that built it
+        rel = os.path.relpath(fp, path).replace(os.sep, "/")
+        pack.docs.append(_doc_from_body(body, rel))
     return pack
 
 

@@ -610,7 +610,7 @@ class Tp20Ecu:
     """
 
     #: The exact A1 timing a real VAG ECU returns (block size 0x0F, T1 0x8A=100ms,
-    #: T3 0x4A=10ms), verified against Reference/Logs/VCDS-Cluster-TP2.0.log
+    #: T3 0x4A=10ms), verified against private reference data
     #: ("A1 0F 8A FF 4A FF"). Kept for reference / real-hardware parity.
     A1_PARAMS_REAL = bytes([0x0F, 0x8A, 0xFF, 0x4A, 0xFF])
     #: Bench default: T1 raised to 0xCA (= 10 x 100ms = 1s) so the tester stays
@@ -703,7 +703,7 @@ class Tp20Ecu:
         True if this was a valid setup for our address."""
         # setup request on 0x200: [addr C0 00 10 <rxlo> <rxhi> 01]
         #   addr = ECU logical address; bytes[4:6] = id the ECU must TRANSMIT on
-        #   (the tester listens there). See Reference/Logs/VCDS-Cluster-TP2.0.log.
+        #   (the tester listens there). See private reference data.
         if len(data) < 7 or data[1] != _BROADCAST_SETUP:
             return False
         addr = data[0]

@@ -71,7 +71,7 @@ pages.
 | **Checksum will not be corrected** — *... The \<platform\> checksum of this image will NOT be corrected: it is written exactly as it is ... Write it anyway?* | The file's module is not installed. Answer **No** unless the checksum is already right (a file you have not changed). Install the module (the checksum-only variant is enough). |
 | *Open or read a file first, then write it.* (*Choose a file to write first (Open file...).* in OVT Flasher) | **Write flash** writes the binary in the active tab (in OVT Flasher: the file or project chosen with **Open file...**). |
 | *Read image did not load: ...* | The data read from the unit could not be opened as a file. Read again. |
-| Cluster (VDO K-line) messages — *the cluster did not answer*, *the cluster refused the seed/key login*, *the file is not a recognised VDO Mk4 cluster EEPROM* | See [Reading and writing the cluster](modules/vdo/read-write.md#when-something-goes-wrong). |
+| Cluster (VDO K-line) messages — *the cluster did not answer*, *the cluster refused the seed/key login*, *the file is not a recognised VDO cluster EEPROM* | See [Reading and writing the cluster](modules/vdo/read-write.md#when-something-goes-wrong). |
 | Climatronic messages — *Climatronic needs the CAN / TP 2.0 transport.*, *This image carries no flash loader ...* | See [Writing the Climatronic](modules/hvac/flashing.md#when-something-goes-wrong). |
 
 ## Modules

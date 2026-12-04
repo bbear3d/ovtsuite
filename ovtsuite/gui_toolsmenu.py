@@ -18,6 +18,8 @@ button greys out rather than disappearing as tabs change), and are made
 visible again as the menu closes.
 """
 
+from PySide6 import QtCore, QtGui
+
 
 def _tab_actions(win) -> set:
     return set(getattr(win, "_needs_file", [])) | {
@@ -63,10 +65,42 @@ def _restore(win):
     win.__dict__["_tools_hidden"] = []
 
 
+def _place(win):
+    """Put the open menu back under its title.
+
+    The menu bar picks the position from the menu's size *before*
+    ``aboutToShow``, every tool still in it. On a short screen that fits
+    neither below nor above the bar, so Qt opens it beside the title -- and it
+    stays there once the other tabs' tools are hidden and it is short."""
+    try:
+        m, bar = win.tools_menu, win.menuBar()
+        if not m.isVisible() or bar.activeAction() is not m.menuAction():
+            return                      # closed again, or not opened by the bar
+        title = bar.actionGeometry(m.menuAction())
+        left = bar.mapToGlobal(title.bottomLeft())
+        right = bar.mapToGlobal(title.bottomRight())
+        screen = (QtGui.QGuiApplication.screenAt(left)
+                  or bar.screen()).availableGeometry()
+        top = left.y() + 1
+        if top + m.height() - 1 > screen.bottom():
+            return                      # really too tall: Qt's place stands
+        x = (right.x() - m.width() + 1
+             if bar.layoutDirection() == QtCore.Qt.RightToLeft else left.x())
+        x = max(screen.left(), min(x, screen.right() - m.width() + 1))
+        m.move(x, top)
+    except RuntimeError:                # gone with its window
+        pass
+
+
 def install(win) -> None:
     """Follow the active tab whenever the Tools menu opens."""
     m = win.tools_menu
-    m.aboutToShow.connect(lambda: _show(win))
+
+    def opening():
+        _show(win)
+        QtCore.QTimer.singleShot(0, lambda: _place(win))  # once Qt has placed it
+
+    m.aboutToShow.connect(opening)
     m.aboutToHide.connect(lambda: _restore(win))
 
 

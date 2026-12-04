@@ -17,7 +17,7 @@ it, so a scan reads it first and visits what is actually installed instead
 of trying every address of a generic table.
 
 Everything here comes from one source: Bear's own sniffer capture of a
-workshop-tool autoscan on his A6 C6 (``Reference/Logs/VCDS-Autoscan.log``,
+workshop-tool autoscan on his A6 C6 (private reference data,
 2026-09-20), which holds the list twice -- before and after the tool
 cleared every module's faults. What the two readings and the scan in
 between establish, and nothing more, is decoded here:

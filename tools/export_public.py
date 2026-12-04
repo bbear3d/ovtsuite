@@ -92,9 +92,81 @@ BASE_TESTS_EXCLUDE = [
     "tests/_private_refs.py",              # where private reference files are
 ]
 
+#: Files of the base export that only make sense with the private Reference/
+#: folder beside them (a map of its file names).
+REFERENCE_FILES_EXCLUDE = [
+    "tools/help_shots/refs.json",
+]
+
+#: Base-package files that stay private: vendor-device firmware work and
+#: research probes built on it. A test that names one is left out too.
+PRIVATE_BASE_FILES = [
+    "ovtsuite/flash/sm2_patch.py",         # an SM2 firmware patcher
+    "ovtsuite/flash/sm2_gpt.py",           # SM2 vendor ioctl, found in its DLL
+    "ovtsuite/flash/edc16_probes.py",      # research probes (off), incl. the SM2 test
+    "ovtsuite/flash/hexcan.py",            # Ross-Tech HEX-USB+CAN: cipher + framing
+    "ovtsuite/flash/hexcan_link.py",       # device discovery for the above
+    "ovtsuite/flash/hexcan_kline.py",      # mode switching for the above
+    "ovtsuite/flash/hexv2_link.py",        # Ross-Tech HEX-V2: framing + cipher
+    "ovtsuite/definitions/olsx.py",        # WinOLS export decryption key
+    "tools/sm2_dll_trace.py",              # Scanmatik vendor DLL IAT patch + spoof
+]
+_PRIVATE_BASE_NAMES = re.compile(
+    r"\b(?:%s)\b" % "|".join(os.path.splitext(os.path.basename(p))[0]
+                             for p in PRIVATE_BASE_FILES))
+
+#: Lines from ``#<private>`` to ``#</private>`` (each on its own line) are
+#: left out of an exported .ps1: the release steps that need the private
+#: Reference/ folder (layout catalogue, delta-update and module archives), so
+#: the public build script runs without it.
+_PRIVATE_BLOCK = re.compile(r"^[ \t]*#<private>[ \t]*\r?\n.*?^[ \t]*#</private>[ \t]*\r?\n",
+                            re.S | re.M)
+
+#: A test that reads the private Reference/ folder, directly or through the
+#: conftest helpers, or the private ``_private_refs``: the exports leave it
+#: out. (Skipping when the files are absent is not enough: the test still
+#: names them.)
+_REF_TEST_USE = re.compile(
+    r"""["']Reference["']|_private_refs|zf6hp_path|ZF6HP_REFERENCE|zf6hp_reference"""
+    r"""|\bBINARIES\b|AISIN8_REFERENCE|WINOLS_SAMPLES""")
+
+#: Extensions whose text is scrubbed of ``Reference/...`` mentions. Not .ps1:
+#: build.ps1 uses the folder's name as a real path.
+SCRUB_EXT = (".py", ".md", ".yaml", ".yml", ".txt", ".sh")
+#: What a mention of a private reference file becomes.
+SCRUB_TO = "private reference data"
+#: ``Reference/Logs/some file.log`` -- the folder and what follows it as one
+#: path (a name with spaces is cut at its first space: the words after it
+#: stay, which reads acceptably; the check below finds none left).
+_SEG = r"[\w\-*%{}$~@+](?:[\w.\-*%{}$~@+]*[\w\-*%{}$~@+])?"
+_REF_MENTION = re.compile(
+    r"Reference[/\\](?:%s(?:[/\\]%s)*[/\\]?)?" % (_SEG, _SEG))
+
+#: The part of tests/conftest.py that finds the private Reference/ folder.
+_CONFTEST_REF = re.compile(
+    r"def _zf_reference\(\).*?(?=# --- the app's settings)", re.S)
+
+
+def scrub_text(path: str, text: str) -> str:
+    """``text`` of an exported file without mentions of the private
+    Reference/ folder's files."""
+    if path == "tests/conftest.py":
+        text = _CONFTEST_REF.sub("", text)
+        text = re.sub(r'"""Shared fixtures\. Chiefly:.*?"""',
+                      '"""Shared fixtures."""', text, count=1, flags=re.S)
+    if path.endswith(".ps1"):
+        text = _PRIVATE_BLOCK.sub("", text)
+    if path.endswith(SCRUB_EXT) and path != "tools/export_public.py":
+        text = _REF_MENTION.sub(SCRUB_TO, text)
+        text = re.sub(r"(`{1,2})%s\1" % SCRUB_TO, SCRUB_TO, text)   # not code
+    return text
+
+
 #: Files of the VDO export outside the module's own package and data.
 VDO_FILES = [
     "tests/test_vdo.py", "tests/test_vdo_flash.py", "tests/test_vdo_sweep.py",
+    "tests/test_vdo_c5_crypto.py", "tests/test_vdo_c5_tools.py",
+    "tests/test_vdo_gui_c5.py",
 ]
 VDO_ID = "vdo"
 
@@ -120,6 +192,17 @@ NEVER = [
 ALLOWED = ["%s/data/frf.key" % PKG]
 #: Text that must never appear in an exported file.
 SECRET_TEXT = re.compile(rb"-----BEGIN (?:ENCRYPTED |OPENSSH |RSA |EC )?PRIVATE KEY-----")
+
+#: Defense in depth on top of PRIVATE_BASE_FILES above: a hex-looking key
+#: constant in an exported .py file -- either a long hex string assigned to
+#: a *key*-named variable (the ``olsx.KEY`` shape) or four 32-bit hex
+#: literals in a row (a packed 128-bit key, the TEA-cipher shape this
+#: project's own cable/cipher code uses). A WARNING, not a hard refusal: a
+#: run of hex literals can be legitimate (a CRC table, for instance), so
+#: this flags a file for a human to read, rather than blocking export on it.
+HEX_KEY_LIKE = re.compile(
+    rb"(?i)\bkey\w*\s*=\s*(?:bytes\.fromhex\(\s*)?[\"'][0-9a-f]{32,}[\"']"
+    rb"|(?:0x[0-9A-Fa-f]{8}\s*,\s*){3}0x[0-9A-Fa-f]{8}")
 
 #: Names that published files must not mention (unreleased projects): one
 #: regular expression a line, in a private file that is never exported. A
@@ -224,6 +307,15 @@ def _module_import(specs):
         % (pkgs, ids, PKG, ids))
 
 
+def _reads_reference(p: str) -> bool:
+    """A test that reads the private Reference/ folder (see _REF_TEST_USE)."""
+    if not (p.startswith("tests/") and p.endswith(".py")) or p == "tests/conftest.py":
+        return False
+    with open(os.path.join(ROOT, p), encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    return bool(_REF_TEST_USE.search(text) or _PRIVATE_BASE_NAMES.search(text))
+
+
 def select(which: str):
     """(paths to export, {path: owner}) for 'base' or an open module's id."""
     specs = build._specs(SRC_PKG)
@@ -233,6 +325,8 @@ def select(which: str):
     pkg_owner = {}
     imports = _module_import(specs)
     for p in files:
+        if p in REFERENCE_FILES_EXCLUDE or p in PRIVATE_BASE_FILES or _reads_reference(p):
+            continue
         if p.startswith(PKG + "/"):
             rel = p[len(PKG) + 1:]
             if rel not in owners:
@@ -301,6 +395,13 @@ def _warnings(which: str, paths) -> list:
             if hits:
                 out.append("check before publishing: %s (%d file(s)) -- %s"
                            % (glob, len(hits), why))
+    for p in paths:
+        if not p.endswith(".py"):
+            continue
+        with open(os.path.join(ROOT, p), "rb") as fh:
+            if HEX_KEY_LIKE.search(fh.read()):
+                out.append("%s: has a hex-looking key constant -- make sure it "
+                           "is not meant to stay private" % p)
     return out
 
 
@@ -335,10 +436,15 @@ def _copy(paths, owners, specs, dest: str) -> None:
         ext = os.path.splitext(p)[1]
         if ext in COMMENT:
             with open(src, encoding="utf-8", newline="") as fh:
-                text = fh.read()
+                text = scrub_text(p, fh.read())
             lines = header_for(owners.get(p, ""), specs)
             with open(dst, "w", encoding="utf-8", newline="") as fh:
                 fh.write(with_header(text, lines, COMMENT[ext]))
+        elif ext in SCRUB_EXT:
+            with open(src, encoding="utf-8", newline="") as fh:
+                text = scrub_text(p, fh.read())
+            with open(dst, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
         else:
             shutil.copy2(src, dst)
 
@@ -375,7 +481,7 @@ modules (development)** ticked in Tools > Modules... (or `OVT_ALLOW_UNSIGNED=1`)
 
 Run its tests from the combined tree:
 
-    python -m pytest tests/test_vdo.py tests/test_vdo_sweep.py tests/test_vdo_flash.py -q
+    python -m pytest tests/test_vdo.py tests/test_vdo_sweep.py tests/test_vdo_flash.py tests/test_vdo_c5_crypto.py tests/test_vdo_c5_tools.py -q
 
 ## Trademarks and legal use
 

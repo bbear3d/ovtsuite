@@ -3,16 +3,16 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""VDO instrument cluster (VW Mk4 / B5 era) EEPROM read and write over K-line.
+"""VDO instrument cluster EEPROM read and write over K-line.
 
-A port of KWHack's working cluster path (its vendored kw1281test
-``VdoCluster`` / ``VdoKeyFinder`` / ``KW1281Dialog.ReadEeprom/WriteEeprom``
-and ``Tester.UnlockControllerForEepromReadWrite``) onto this app's own
-K-line transports (:class:`ovtsuite.flash.transport.KLine` serial/FTDI,
+A port of kw1281test's cluster path (``VdoCluster`` / ``VdoKeyFinder`` /
+``KW1281Dialog.ReadEeprom/WriteEeprom`` and
+``Tester.UnlockControllerForEepromReadWrite``) onto this app's own K-line
+transports (:class:`ovtsuite.flash.transport.KLine` serial/FTDI,
 :class:`ovtsuite.flash.kline_j2534.J2534KLine`) and KW1281 block dialog
 (:class:`ovtsuite.flash.kwp.Kw1281`).
 
-Session, exactly as KWHack drives it:
+The session:
 
 1. 5-baud slow init to address **0x17** at 10400 baud (KW1281; the cluster
    has no fast init), receive and ACK the identification blocks.
@@ -22,7 +22,9 @@ Session, exactly as KWHack drives it:
    the ROM version's unlock code ``9D <4 bytes>`` (falling back to the
    generic list when the version is not tabled).
 4. If the access level (``96 04``) is not 7: seed ``96 01`` -> key
-   (VdoKeyFinder) -> ``96 02 <7 bytes>``.
+   (VdoKeyFinder) -> ``96 02 <7 bytes>``. VWK501 / VWK503 / VMMJ08 stop here
+   if level 7 is not reached; any other cluster is tried regardless, as
+   kw1281test does, and refuses the EEPROM commands if it is locked.
 5. EEPROM: ReadEeprom ``19 <count> <hi> <lo>`` / WriteEeprom
    ``1A <count> <hi> <lo> <data>`` in 16-byte blocks; a NAK is a permission
    refusal.
@@ -30,18 +32,26 @@ Session, exactly as KWHack drives it:
    starts on the EEPROM it was just given instead of running on what it
    loaded at power-up. Otherwise (a read) End communication (block 0x06).
 
-:func:`write_cluster` writes the whole file, as KWHack does, then reads every
-block back and compares. Nothing is read from the cluster before the write
-(no backup, no comparison with the cluster's own data); the file itself must
-be a recognised VDO Mk4 EEPROM layout.
+Every VDO cluster takes this same path; what differs is the size of its
+EEPROM -- 512, 1024, 1280 or 2048 bytes. kw1281test leaves the length to its
+user. Here it comes from the ROM version, or from the part number and ROM ID
+in the EEPROM's first 512 bytes (:func:`_read_whole`).
+
+:func:`write_cluster` writes the whole of the cluster's EEPROM from the file,
+as kw1281test's ``LoadEeprom`` does with a file of that length, and never past
+its end. No backup is made and the cluster's data is not compared with the
+file's, except on an Audi C5-family cluster, which checks (and can correct) a
+file's key against the connected cluster's own first -- see
+:func:`write_cluster`. The file must be a recognised VDO cluster EEPROM, and
+is held against the cluster's size and type first (:func:`_cluster_fit`).
 
 Audi C5-family clusters (4B0920 / 4Z7920 / 8D0920 / 8Z0920 in the ident) NAK
 the whole custom-block command set, so steps 3-5 differ for them: see "Audi C5
 path" in :class:`VdoCluster` (kw1281test ``AudiC5Cluster``). The path is
 chosen from the ident at :meth:`VdoCluster.connect`.
 
-Two speeds (the flasher's Speed list). **Low** is the KWHack dialog above to
-the letter: every data block is ACKed and the cluster's own ACK read before the
+Two speeds (the flasher's Speed list). **Low** is the dialog above to the
+letter: every data block is ACKed and the cluster's own ACK read before the
 next command, the extended-command login reads the software version four ways,
 and a ReadIdent runs before the unlock. **High** is what a genuine tool's
 traffic shows (captured on a VWK503MH, 2026-11-17): the next ``19`` / ``1A``
@@ -60,13 +70,15 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import kwp as _kwp
+from ..platforms import vdo as _pvdo
+from ..platforms import vdo_crypto as _c5crypt
 from .transport import KLineError, KLineTimeout, LinkStopped
 
 ADDRESS = 0x17               # KW1281 logical address of the instrument cluster
 BAUD = 10400
 EEPROM_SIZE = 2048
 CONNECT_RETRY_QUIET_S = 1.0    # between failed inits (see connect)
-BLOCK = 16                   # bytes per ReadEeprom / WriteEeprom block (KWHack)
+BLOCK = 16                   # bytes per ReadEeprom / WriteEeprom block
 
 # KW1281 block titles (kw1281test BlockTitle.cs)
 BT_READ_IDENT = 0x00
@@ -80,13 +92,16 @@ BT_READ_EEPROM_RESP = 0xEF
 BT_ASCII = 0xF6
 BT_WRITE_EEPROM_RESP = 0xF9
 
-#: VDO custom command 0x82 -- reset the cluster (KWHack's ``CustomReset``). It
+#: VDO custom command 0x82 -- reset the cluster (kw1281test ``CustomReset``). It
 #: is above 0x80, so :meth:`VdoCluster.custom` sends the extended-command
 #: unlock first unless the session has already done so (it has, by the time
 #: an EEPROM write is finished).
 CMD_RESET = 0x82
 
 MAX_ACCESS_LEVEL = 7
+#: ROM families known to need access level 7: a login that does not reach it
+#: stops the session here. Any other cluster is tried regardless.
+_SEED_KEY_REQUIRED = ("VWK501", "VWK503", "VMMJ08")
 
 
 # Audi C5-family cluster dialog (kw1281test AudiC5Cluster)
@@ -187,6 +202,12 @@ class ClusterTypeMismatch(ClusterError):
     nothing was given to ask the user whether to write anyway."""
 
 
+class ClusterKeyMismatch(ClusterError):
+    """A C5-family file's own key (the four leak words,
+    :mod:`ovtsuite.platforms.vdo_crypto`) does not match the connected
+    cluster's, and ``fix_key_mismatch`` was not given to ``write_cluster``."""
+
+
 class ClusterNoAnswer(ClusterError):
     """The 5-baud init got no answer at all, on every try: nothing is listening
     on the line (wiring, ignition, the wrong adapter). Starting the session
@@ -194,7 +215,7 @@ class ClusterNoAnswer(ClusterError):
 
 
 # ---------------------------------------------------------------------------
-# VdoKeyFinder (kw1281test, as vendored in KWHack)
+# VdoKeyFinder (kw1281test)
 # ---------------------------------------------------------------------------
 _SECRETS = {
     0x01: [[0xe5, 0x7c, 0x20, 0xb3], [0x67, 0xb8, 0xf0, 0xe2],
@@ -213,8 +234,8 @@ _SECRETS = {
            [0x37, 0x15, 0xd3, 0x23], [0xe1, 0xe1, 0xa9, 0x3b],
            [0x19, 0x74, 0x72, 0x18], [0x08, 0x2b, 0x49, 0x1a],
            [0x82, 0xd1, 0x7d, 0x50], [0x0a, 0x5b, 0x41, 0x4f]],
-    # Only level 7 is confirmed for this one; 0-6 are placeholders. KWHack's
-    # value here was [0x2b, 0x3a, 0x58, 0x41], claimed "brute-forced from an
+    # Only level 7 is confirmed for this one; 0-6 are placeholders. kw1281test's
+    # value here is [0x2b, 0x3a, 0x58, 0x41], claimed "brute-forced from an
     # Audi C5 cluster, verified on three more pairs" -- but it never actually
     # raised a real C5 cluster's access level (own_initiative 2026-11-15: see
     # VdoCluster's C5 path). The last byte below (0x71, was 0x41) is corrected
@@ -311,10 +332,10 @@ def find_key(seed: bytes, access_level: int = MAX_ACCESS_LEVEL,
 
 
 # ---------------------------------------------------------------------------
-# Unlock codes (kw1281test VdoCluster.GetClusterUnlockCodes, KWHack copy)
+# Unlock codes (kw1281test VdoCluster.GetClusterUnlockCodes)
 # ---------------------------------------------------------------------------
-#: ROM version -> unlock code (kw1281test VdoCluster.GetClusterUnlockCodes,
-#: KWHack's copy; generated from that C# source, not retyped).
+#: ROM version -> unlock code (kw1281test VdoCluster.GetClusterUnlockCodes;
+#: generated from that C# source, not retyped).
 _UNLOCK_BY_VERSION = {
     'VT5P07MH 09.00': [0x00, 0x07, 0x43, 0x35],
     'VAT500LL 01.00': [0x01, 0x04, 0x3D, 0x35],
@@ -421,11 +442,26 @@ def unlock_codes(version: Optional[str]) -> List[bytes]:
 
 def software_version_string(body: bytes) -> str:
     """kw1281test SoftwareVersionToString: 'VWK501MH 01.10' from the 10-byte
-    variation-0 reply (ASCII, then minor, major); mixed dump otherwise."""
+    variation-0 reply (ASCII, then minor, major); otherwise its mixed dump,
+    which keeps a run of text together and sets every other byte apart as
+    ``$XX`` -- 'KPQMLA` $01', '$01 $00 $14 $01'. The unlock table is keyed on
+    exactly these strings."""
     body = bytes(body)
     if 9 <= len(body) <= 10:
         return "%s %02X.%02X" % (body[:-2].decode("latin-1"), body[-1], body[-2])
-    return " ".join(chr(b) if 0x20 <= b < 0x7F else "$%02X" % b for b in body)
+    out, mode = "", None
+    for b in body:
+        if 0x20 <= b <= 0x7E:
+            if mode == "hex":
+                out += " "
+            mode = "text"
+            out += chr(b)
+        else:
+            if mode is not None:
+                out += " "
+            mode = "hex"
+            out += "$%02X" % b
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -453,6 +489,12 @@ class ClusterInfo:
         return m
 
 
+def _ident_chars(block: bytes) -> str:
+    """The text of one identification block. The top bit is not part of a
+    character: on a block's first byte it is the "more data follows" flag."""
+    return "".join(chr(x & 0x7F) for x in block[3:])
+
+
 class VdoCluster:
     """One KW1281 session with a VDO cluster. Drive from one worker thread."""
 
@@ -461,7 +503,7 @@ class VdoCluster:
                  fast: bool = False):
         self.k = link
         #: High speed: one round trip per EEPROM block, a shorter login (see
-        #: the module docstring). Low is the KWHack dialog as it was.
+        #: the module docstring). Low is the dialog in full.
         self.fast = bool(fast)
         self._log = log or (lambda s: None)
         self._is_stop = is_stop or (lambda: False)
@@ -526,10 +568,11 @@ class VdoCluster:
                 self.kw = _kwp.Kw1281(self.k, self.log, fast=self.fast, r6=r6)
                 blocks = self.kw.connect()
                 self.info.ident_blocks = list(blocks)
-                # the ident is one string cut into fixed-size blocks
+                # the ident is one string cut into fixed-size blocks; a block
+                # starting 0x00 is not text (the coding / workshop code)
                 self.info.ident = " ".join("".join(
-                    b[3:].decode("latin-1") for b in blocks
-                    if b[2] == BT_ASCII).split())
+                    _ident_chars(b) for b in blocks
+                    if b[2] == BT_ASCII and b[3:4] != b"\x00").split())
                 self.log("Connected: %s" % self.info.ident)
                 self.c5 = is_c5_ident(self.info.ident)
                 if self.fast and needs_low_speed(self.info.ident):
@@ -539,8 +582,8 @@ class VdoCluster:
                     self.log("This cluster needs the Low speed's pacing: "
                              "switching to Low")
                 if self.c5:
-                    self.log("Audi C5-family cluster: using its own login "
-                             "and EEPROM dialog")
+                    self.log("%s: using its own login and EEPROM dialog"
+                             % _pvdo.AUDI_CLUSTER_NAME)
                 return self.info
             except (KLineError, KLineTimeout) as ex:
                 last = ex
@@ -577,13 +620,13 @@ class VdoCluster:
         return ka
 
     def read_ident(self) -> List[str]:
-        """ReadIdent until the cluster stops flagging more data (KWHack does
-        this before every unlock)."""
+        """ReadIdent until the cluster stops flagging more data (kw1281test
+        does this before every unlock)."""
         out = []
         for _ in range(8):
             blocks = self._send([BT_READ_IDENT])
             asc = [b for b in blocks if b[2] == BT_ASCII]
-            out.extend(b[3:].decode("latin-1").strip() for b in asc)
+            out.extend(_ident_chars(b).strip() for b in asc)
             if not any(len(b) > 3 and b[3] > 0x7F for b in asc):
                 break
         return out
@@ -591,8 +634,8 @@ class VdoCluster:
     # -- unlock --------------------------------------------------------------
     def read_software_version(self) -> str:
         self.info.version_blocks = {}
-        # Only variation 0 is the version string. KWHack also reads 1..3 and
-        # keeps them in the container's metadata; nothing uses them, and a
+        # Only variation 0 is the version string. kw1281test also reads 1..3;
+        # they are kept in the container's metadata, nothing uses them, and a
         # genuine tool does not ask. High speed asks once.
         for variation in ((0,) if self.fast else range(4)):
             for b in self._data_blocks(self.custom([0x84, variation])):
@@ -660,12 +703,24 @@ class VdoCluster:
             self.info.unlocked = True
             self.log("Cluster unlocked for EEPROM access (seed/key not needed)")
             return
-        self.seed_key()
-        if self.access_level() != MAX_ACCESS_LEVEL:
+        try:
+            self.seed_key()
+            granted = self.access_level() == MAX_ACCESS_LEVEL
+            why = "the cluster refused the seed/key login"
+        except ClusterError as ex:
+            granted, why = False, str(ex)
+        if granted:
+            self.info.unlocked = True
+            self.log("Cluster unlocked for EEPROM access")
+            return
+        version = self.info.software_version
+        if version.startswith(_SEED_KEY_REQUIRED):
             raise ClusterError("the cluster refused the seed/key login "
-                               "(software %s)" % (self.info.software_version or "?"))
-        self.info.unlocked = True
-        self.log("Cluster unlocked for EEPROM access")
+                               "(software %s)" % version)
+        # kw1281test goes on regardless: not every cluster reports an access
+        # level or hands out a seed, and the EEPROM commands are what decide.
+        # A locked cluster refuses them, and that is reported as it is.
+        self.log("Warning: %s; trying the EEPROM anyway" % why)
 
     # -- Audi C5 path ------------------------------------------------------------
     # KW1281 custom-block login at 10400 baud (the cluster NAKs the Mk4 custom
@@ -747,8 +802,8 @@ class VdoCluster:
         port = getattr(self.k, "port", None)
         if port is None or not hasattr(port, "parity"):
             raise ClusterError("this K-line interface cannot switch to even "
-                               "parity, which Audi C5 clusters need after "
-                               "their login")
+                               "parity, which an %s needs after "
+                               "its login" % _pvdo.AUDI_CLUSTER_NAME)
         port.parity = p
 
     def _c5_send(self, body) -> None:
@@ -914,7 +969,7 @@ class VdoCluster:
     def _write_block(self, addr: int, values: bytes) -> bool:
         """One EEPROM block write, again from a fresh session when the exchange
         breaks. Writing the same 16 bytes to the same address twice leaves the
-        same EEPROM, so this repeat is safe (the KWHack port never repeated a
+        same EEPROM, so this repeat is safe (kw1281test never repeats a
         write; a refusal is still reported as it is, not repeated). The C5
         dialog is not re-opened here."""
         for attempt in range(self.READ_RETRIES + 1):
@@ -1015,16 +1070,42 @@ class VdoCluster:
 # ---------------------------------------------------------------------------
 # High-level operations used by the Flash dialog
 # ---------------------------------------------------------------------------
+def _read_whole(c: "VdoCluster", log, on_percent) -> bytes:
+    """The cluster's EEPROM at its own size: 512, 1024, 1280 or 2048 bytes.
+
+    The ROM version settles it for most (a C5 is always 2 KB). Where it does
+    not -- the 512-byte clusters among others -- the first 512 bytes are read
+    and their own part number / ROM ID say how much more there is; an EEPROM
+    that names no layout is read as 2 KB."""
+    size = (EEPROM_SIZE if c.c5
+            else _pvdo.size_of_version(c.info.software_version))
+    head = b""
+    if size is None:
+        if log:
+            log("Reading the first %d bytes to find the EEPROM's size..."
+                % _pvdo.HEAD_SIZE)
+        head = c.dump(0, _pvdo.HEAD_SIZE, on_percent=on_percent,
+                      pct_range=(0, 25))
+        layout = _pvdo.layout_of_head(head)
+        size = _pvdo.CLUSTER_SIZE[layout] if layout else EEPROM_SIZE
+        if len(head) == size:
+            if on_percent:
+                on_percent(100)
+            return head
+    if log:
+        log("Reading the EEPROM (%d bytes)..." % size)
+    return head + c.dump(len(head), size - len(head), on_percent=on_percent,
+                         pct_range=(25 if head else 0, 100))
+
+
 def read_cluster(link, log=None, on_percent=None, is_stop=None, fast=False):
-    """Connect, unlock, read the whole 2 KB EEPROM. Returns ``(eeprom, meta)``
-    where ``meta`` is what the cluster reported (for the ``.vdo`` container).
-    ``fast`` is High speed (one round trip a block)."""
+    """Connect, unlock, read the whole EEPROM (:func:`_read_whole`). Returns
+    ``(eeprom, meta)`` where ``meta`` is what the cluster reported (for the
+    ``.vdo`` container). ``fast`` is High speed (one round trip a block)."""
     c = VdoCluster(link, log, is_stop, fast=fast)
     try:
         c.open_for_eeprom()
-        if log:
-            log("Reading the EEPROM (2048 bytes)...")
-        data = c.dump(on_percent=on_percent)
+        data = _read_whole(c, log, on_percent)
         return data, c.info.meta()
     finally:
         c.end()
@@ -1040,6 +1121,12 @@ class WriteReport:
     reset: Optional[bool] = None
     #: the user cancelled at the wrong-cluster-type warning; nothing written
     cancelled: bool = False
+    #: bytes in the EEPROM that was written
+    size: int = EEPROM_SIZE
+    #: only the changes were written: ``blocks_written`` are then the start of
+    #: each run, and ``bytes_written`` their total length
+    changes_only: bool = False
+    bytes_written: int = 0
 
     def describe(self) -> str:
         if self.cancelled:
@@ -1056,12 +1143,19 @@ class WriteReport:
         return s
 
     def _written(self) -> str:
+        if self.changes_only and not self.blocks_written:
+            return "Nothing has changed: nothing was written."
         if not self.blocks_written:
             return "The cluster already holds this EEPROM: nothing was written."
         then = (" and verified it by reading back" if self.verified
                 else "; the cluster confirmed each block as it was written, "
                      "but it was not read back")
-        if len(self.blocks_written) == EEPROM_SIZE // BLOCK:
+        if self.changes_only:
+            s = ("Wrote the changes only: %d byte(s) in %d place(s) (%s)%s. "
+                 "The rest of the cluster's EEPROM was left as it was."
+                 % (self.bytes_written, len(self.blocks_written),
+                    ", ".join("0x%03X" % a for a in self.blocks_written), then))
+        elif len(self.blocks_written) == self.size // BLOCK:
             s = ("Wrote the whole EEPROM (%d blocks of 16 bytes)%s."
                  % (len(self.blocks_written), then))
         else:
@@ -1083,7 +1177,7 @@ def _vdo_module():
 
 
 def _differing_blocks(current: bytes, image: bytes) -> List[str]:
-    return ["bytes @0x%03X" % a for a in range(0, EEPROM_SIZE, BLOCK)
+    return ["bytes @0x%03X" % a for a in range(0, len(image), BLOCK)
             if bytes(current[a:a + BLOCK]) != bytes(image[a:a + BLOCK])]
 
 
@@ -1105,16 +1199,131 @@ def changed_parameters(current: bytes, image: bytes) -> List[str]:
             if ea.values() != eb.values()]
 
 
-def _type_name(c5: bool) -> str:
-    return "Audi C5 family" if c5 else "VW Mk4 (VWK501/503 layout)"
+_MK4 = ("VWK501", "VWK503")
 
 
-def _confirm_type_mismatch(c: "VdoCluster", file_c5: bool, log,
+def _checksum_groups(layout: str) -> List[set]:
+    """The byte sets of ``layout`` that only mean something together: each
+    checksum with what it covers."""
+    if layout == "C5":
+        # from the checksum byte to the end of the speedometer map
+        return [set(range(0xB0, 0xE4))]
+    addr, regions = _pvdo.LAYOUTS[layout]["checksum"]
+    return [{addr, *(i for a, n in regions for i in range(a, a + n))}]
+
+
+def _value_groups(image: bytes) -> List[set]:
+    """Each parameter's bytes, every copy included, so that no value is half
+    written. Empty without the VDO module."""
+    mod = _vdo_module()
+    if mod is None:
+        return []
+    _defs, _ident_mod, _sv = mod
+    ident = _ident_mod.identify(image)
+    if ident is None:
+        return []
+    from ..binary import BinaryFile
+    out = []
+    for e in _sv.build_entities(BinaryFile(image, endian="<"),
+                                _defs.get(ident.family), ident):
+        size = e.end - e.addr
+        out.append({i for base in (e.addr,) + tuple(e.mirrors)
+                    for i in range(base, base + size)})
+    return out
+
+
+def change_runs(base: bytes, image: bytes) -> List[Tuple[int, int]]:
+    """``(address, length)`` of what a changes-only write sends to turn
+    ``base`` (the file as opened) into ``image``: the bytes that differ, each
+    changed value written whole and a changed checksummed area with its
+    checksum. Runs are at most a block long."""
+    base, image = bytes(base), bytes(image)
+    layout = _pvdo.layout_of(image)
+    if layout is None or len(base) != len(image):
+        raise ClusterError("only the changes can be written of a file that "
+                           "was opened as the same cluster EEPROM")
+    size = _pvdo.CLUSTER_SIZE[layout]
+    want = {i for i in range(size) if base[i] != image[i]}
+    if not want:
+        return []
+    for group in _value_groups(image):
+        if want & group:
+            want |= group
+    for group in _checksum_groups(layout):
+        if want & group:
+            want |= group
+    runs: List[Tuple[int, int]] = []
+    for i in sorted(a for a in want if a < size):
+        if runs and sum(runs[-1]) == i and runs[-1][1] < BLOCK:
+            runs[-1] = (runs[-1][0], runs[-1][1] + 1)
+        else:
+            runs.append((i, 1))
+    return runs
+
+
+def _type_name(layout: str) -> str:
+    if layout == "C5":
+        return _pvdo.AUDI_CLUSTER_NAME
+    if layout in _MK4:
+        return "VW Mk4 (VWK501/503 layout)"
+    return "%s (%d-byte)" % (layout, _pvdo.CLUSTER_SIZE[layout])
+
+
+def _cluster_fit(c: "VdoCluster", layout: Optional[str], log,
+                 need: Optional[int] = None) -> Optional[Tuple[str, str]]:
+    """Compare a ``layout`` file with the connected cluster. None when it fits;
+    ``(file_type, cluster_type)`` when the user has to be asked. Raises when
+    the file is longer than the cluster's EEPROM: that write is never made.
+
+    The ident says whether the cluster is a C5, and the ROM version its EEPROM
+    size for most others, so nothing is read. Only a cluster whose version
+    does not say -- the 512-byte ones among them -- has its first 512 bytes
+    read, to learn what it is from its own EEPROM."""
+    if need is None:
+        need = _pvdo.CLUSTER_SIZE[layout]    # (``layout`` is None only with ``need``)
+    theirs = None                        # the cluster's layout, when known
+    if c.c5:
+        have, theirs = EEPROM_SIZE, "C5"
+    else:
+        have = _pvdo.size_of_version(c.info.software_version)
+        if have is None:
+            if log:
+                log("The ROM version does not give the EEPROM's size: reading "
+                    "the cluster's first %d bytes to check" % _pvdo.HEAD_SIZE)
+            theirs = _pvdo.layout_of_head(c.dump(0, _pvdo.HEAD_SIZE))
+            if theirs:
+                have = _pvdo.CLUSTER_SIZE[theirs]
+    if have is not None and need > have:
+        raise ClusterError(
+            "the file is a %s EEPROM of %d bytes but the connected cluster's "
+            "holds %d (%s); writing it would run past the end. Nothing was "
+            "written." % (layout or "unrecognised", need, have,
+                          c.info.ident or "ident unknown"))
+    if theirs is not None:
+        same = (theirs == layout
+                or (theirs in _MK4 and layout in _MK4))
+    else:
+        # known by size only: a 2 KB version is a Mk4-era cluster
+        same = have == need and (layout != "C5")
+    if same:
+        return None
+    if theirs is not None:
+        cluster = _type_name(theirs)
+    elif have == EEPROM_SIZE:
+        cluster = _type_name("VWK501")
+    elif have is not None:
+        cluster = "a %d-byte cluster (%s)" % (have,
+                                              c.info.software_version)
+    else:
+        cluster = "of a type that could not be told"
+    return (_type_name(layout) if layout else "an unrecognised file"), cluster
+
+
+def _confirm_type_mismatch(c: "VdoCluster", file_t: str, cl_t: str, log,
                            confirm) -> bool:
-    """The file is the other family's EEPROM. Ask (``confirm``), keeping the
-    session alive meanwhile; True to go on, reopening the session first if
-    it dropped while the user decided."""
-    file_t, cl_t = _type_name(file_c5), _type_name(c.c5)
+    """The file is another kind of cluster's EEPROM. Ask (``confirm``),
+    keeping the session alive meanwhile; True to go on, reopening the session
+    first if it dropped while the user decided."""
     msg = ("The file is a %s EEPROM but the connected cluster is %s (%s)."
            % (file_t, cl_t, c.info.ident or "ident unknown"))
     if log:
@@ -1138,51 +1347,216 @@ def _confirm_type_mismatch(c: "VdoCluster", file_c5: bool, log,
     return True
 
 
+def _c5_checked(c: "VdoCluster", image: bytes, log,
+                fix_key_mismatch: bool) -> bytes:
+    """``image``, or a corrected copy, after checking its key (the leak
+    words) against the connected C5 cluster's own. Unchanged if either key
+    is unreadable (not a genuine C5 image on one side or the other -- an
+    edited file, say) or they already agree."""
+    file_k = _c5crypt.leak_key(image)
+    if file_k is None:
+        return image
+    cluster_k = _c5_cluster_key(c)
+    if cluster_k is None or cluster_k == file_k:
+        return image
+    if not fix_key_mismatch:
+        raise ClusterKeyMismatch(
+            "this file's own key (%04X) does not match the connected "
+            "cluster's (%04X). Writing it as it is risks locking the "
+            "cluster out of further writes over cable (the four key words "
+            "would no longer be the one constant this cluster expects there "
+            "-- see ovtsuite.platforms.vdo_crypto). Nothing was written; "
+            "Advanced has an option to correct those four words for this "
+            "cluster before writing." % (file_k, cluster_k))
+    if log:
+        log("Key mismatch (file %04X, cluster %04X): correcting the four "
+            "key words for this cluster before writing" % (file_k, cluster_k))
+    out = bytearray(image)
+    for i, v in _c5crypt.leak_plain_values(cluster_k).items():
+        out[2 * i:2 * i + 2] = v.to_bytes(2, "big")
+    return bytes(out)
+
+
+def _c5_cluster_key(c: "VdoCluster") -> Optional[int]:
+    """The connected C5 cluster's own key, read directly off the four
+    always-``0xFFFF`` words (:data:`ovtsuite.platforms.vdo_crypto.LEAK_WORDS`)
+    -- four small ``ReadEeprom`` calls, not the whole EEPROM. None if a read
+    failed or they disagree (should not happen on a genuine cluster)."""
+    vals = {}
+    for i in _c5crypt.LEAK_WORDS:
+        back = c.read_eeprom(2 * i, 2)
+        if back is not None:
+            vals[i] = int.from_bytes(back, "big")
+    return _c5crypt.leak_key_from_words(vals)
+
+
+def plain_image(image: bytes, log=None) -> Tuple[bytes, bool]:
+    """``image`` as the cluster's OBD interface takes it, and whether its
+    odometer block is then the real reading.
+
+    Over OBD a cluster takes plain, cable-order data (it enciphers it for its
+    own chip itself), so an image in the chip's format must be deciphered
+    first: a raw Audi chip read, deciphered with the key and address order
+    recovered from the file itself, or an image with the two bytes of every
+    word exchanged, swapped back. The odometer of a chip read is enciphered
+    on its own; it is decoded where the mask's odometer cipher is on record
+    (:mod:`ovtsuite.vdo.c5_known_keys`). Otherwise the block is not the
+    mileage, and the second value is False so that the write leaves the
+    cluster's own odometer alone.
+
+    A plain image comes back as it is, with True."""
+    image = bytes(image)
+    if len(image) != EEPROM_SIZE or _pvdo.layout_of(image) is not None:
+        return image, True
+    if _pvdo.byte_swapped(image):
+        if log:
+            log("The file has its bytes swapped: writing it the right way "
+                "round")
+        return _pvdo.swap16(image), True
+    masks = _c5crypt.recover_mask(image)
+    if not masks:
+        return image, True              # not ours to decipher
+    mask = masks[0]
+    plain = _c5crypt.decrypt(image, mask)
+    stream = None
+    try:
+        from ..vdo import c5_known_keys as _known
+        stream = _known.known_stream(mask)
+    except ImportError:                 # the VDO module is not installed
+        pass
+    a = _c5crypt.ODOMETER_ADDR
+    if stream is not None:
+        block = _c5crypt.apply_odometer_stream(plain[a:a + 16], stream)
+        if _c5crypt.odometer_consistent(block):
+            if log:
+                log("The file is a raw chip read (key %04X): deciphered "
+                    "before writing" % mask["K"])
+            return plain[:a] + block + plain[a + 16:], True
+    if log:
+        log("The file is a raw chip read (key %04X): deciphered before "
+            "writing. Its odometer cipher is not known, so the cluster's "
+            "own odometer is kept" % mask["K"])
+    return plain, False
+
+
 def write_cluster(link, image: bytes, log=None, on_percent=None,
                   is_stop=None, fast=False, verify=True,
                   confirm_mismatch: Optional[Callable[[str, str, str], bool]]
-                  = None) -> WriteReport:
-    """Write ``image`` (2048 bytes) to the cluster -- every 16-byte block --
-    and, with ``verify``, read each block back (Advanced in the flasher; it
-    takes as long again as the write). ``fast`` is High speed (one round trip a
-    block). Without ``verify`` the cluster's per-block ``F9`` reply, which
-    echoes the request, is the only confirmation.
+                  = None, fix_key_mismatch: bool = False,
+                  changes_from: Optional[bytes] = None,
+                  override_detect: bool = False,
+                  keep_odometer: bool = False) -> WriteReport:
+    """Write ``image`` to the cluster -- every 16-byte block of the cluster's
+    EEPROM -- and, with ``verify``, read each block back (Advanced in the
+    flasher; it takes as long again as the write). ``fast`` is High speed (one
+    round trip a block). Without ``verify`` the cluster's per-block ``F9``
+    reply, which echoes the request, is the only confirmation.
 
-    Nothing is read from the cluster first (owner's decision, 2026-10-11:
-    the read-first, backup and identity comparison were KWHack's behaviour).
-    The only check is on the file itself: it must be a recognised VDO Mk4
-    EEPROM layout.
+    ``image`` must be a recognised VDO cluster EEPROM. What is written is the
+    EEPROM its layout's cluster carries (512, 1024, 1280 or 2048 bytes): the
+    rest of a 2 KB read of a smaller cluster is left out.
 
-    Once connected, the file's layout is compared with the cluster's type
-    (from its ident). On a mismatch nothing is written unless
+    With ``changes_from`` (the file as it was opened) only what differs from
+    it is written (:func:`change_runs`); everything else in the cluster stays
+    as it is, so it is for the cluster that file was read from. The key words
+    are then checked only if one of them is among the bytes to write.
+
+    No backup is made and nothing of the cluster's data is compared with the
+    file's (owner's decision, 2026-10-11) -- except, on a C5-family cluster,
+    the four key words (below).
+
+    Once connected, the file is held against the cluster (:func:`_cluster_fit`;
+    that reads the first 512 bytes only where the ROM version does not say how
+    big the EEPROM is). A file longer than the cluster's EEPROM is refused. On
+    any other mismatch nothing is written unless
     ``confirm_mismatch(file_type, cluster_type, ident)`` returns True; it is
     called from this thread while a keep-alive thread holds the session open,
     and without it the mismatch raises :class:`ClusterTypeMismatch`. A
-    declined mismatch returns a report with ``cancelled`` set."""
-    from ..platforms.vdo import layout_of
-    image = bytes(image)
-    if len(image) != EEPROM_SIZE:
-        raise ClusterError("a cluster EEPROM image is exactly 2048 bytes; this "
-                           "one is %d" % len(image))
-    layout = layout_of(image)
-    if layout is None:
-        raise ClusterError("the file is not a recognised VDO Mk4 cluster EEPROM")
+    declined mismatch returns a report with ``cancelled`` set.
+
+    A C5-family cluster enciphers its EEPROM with a per-cluster key
+    (:mod:`ovtsuite.platforms.vdo_crypto`); four of its words leak that key
+    over OBD, read here before writing and checked against the SAME four
+    words in ``image``. A mismatch (writing a file derived from a different
+    cluster) refuses the write, raising :class:`ClusterKeyMismatch`, unless
+    ``fix_key_mismatch`` is set -- which corrects just those four words for
+    THIS cluster's key before writing (never anything else in ``image``). A
+    file with no leak-word pattern at all (not a C5 image, or already edited)
+    is written as given, unchecked.
+
+    ``override_detect`` (Options > Flasher > Override binary detection): the
+    file need not be a recognised cluster EEPROM, a cluster-type mismatch is
+    not asked about, and a C5 key mismatch is not refused (unless
+    ``fix_key_mismatch`` asks for it to be corrected). The size checks stay:
+    a whole-EEPROM size, and nothing longer than the cluster's own.
+
+    ``image`` is the plain image the editor holds. One in the chip's own
+    format (a raw chip read, or with its bytes swapped) is deciphered here
+    first (:func:`plain_image`). ``keep_odometer`` leaves the cluster's own
+    odometer (read before writing) where the image's block is not the real
+    reading -- a chip read whose odometer cipher is not known; it is set by
+    itself for a chip image decoded here."""
+    image, odo_real = plain_image(image, log)
+    if changes_from is not None:
+        changes_from = plain_image(changes_from)[0]
+    keep_odometer = keep_odometer or not odo_real
+    if len(image) not in _pvdo.SIZES:
+        raise ClusterError("a cluster EEPROM image is %s or %d bytes; this one "
+                           "is %d" % (", ".join(map(str, _pvdo.SIZES[:-1])),
+                                      _pvdo.SIZES[-1], len(image)))
+    layout = _pvdo.layout_of(image)
+    if layout is None and not override_detect:
+        raise ClusterError("the file is not a recognised VDO cluster EEPROM")
+    size = _pvdo.CLUSTER_SIZE[layout] if layout else len(image)
+    runs = None
+    if changes_from is not None:
+        runs = change_runs(changes_from, image)
+        if not runs:
+            return WriteReport("", [], False, size=size, changes_only=True)
     c = VdoCluster(link, log, is_stop, fast=fast)
     try:
         c.open_for_eeprom()                  # a broken log-in starts over, as a read's does
-        if (layout == "C5") != c.c5:
-            if not _confirm_type_mismatch(c, layout == "C5", log,
+        mismatch = _cluster_fit(c, layout, log, need=size)
+        if mismatch is not None and override_detect:
+            if log:
+                log("Binary detection is overridden: not asking about the "
+                    "difference (%s, cluster %s)" % mismatch)
+            mismatch = None
+        if mismatch is not None:
+            if not _confirm_type_mismatch(c, mismatch[0], mismatch[1], log,
                                           confirm_mismatch):
                 return WriteReport(c.info.software_version, [], False,
-                                   cancelled=True)
+                                   cancelled=True, size=size)
+        leak_bytes = {2 * i + o for i in _c5crypt.LEAK_WORDS for o in (0, 1)}
+        skip_key = override_detect and not fix_key_mismatch
+        if c.c5 and layout == "C5" and not skip_key and (runs is None or any(
+                leak_bytes & set(range(a, a + n)) for a, n in runs)):
+            image = _c5_checked(c, image, log, fix_key_mismatch)
+        if keep_odometer and c.c5 and layout == "C5":
+            a = _c5crypt.ODOMETER_ADDR
+            own = c.read_eeprom(a, 16)
+            if own is None or len(own) != 16:
+                raise ClusterError(
+                    "the file's odometer is not the real reading (it is "
+                    "still enciphered), and the cluster's own could not be "
+                    "read to keep it. Nothing was written.")
+            if log:
+                log("Keeping the cluster's own odometer")
+            image = image[:a] + bytes(own) + image[a + 16:]
         version = c.info.software_version
-        todo = list(range(0, EEPROM_SIZE, BLOCK))
+        todo = (runs if runs is not None
+                else [(a, BLOCK) for a in range(0, size, BLOCK)])
+        if log and len(image) > size:
+            log("This cluster's EEPROM is %d bytes: only that much of the "
+                "%d-byte file is written" % (size, len(image)))
         if log:
-            log("Writing the EEPROM (%d blocks)..." % len(todo))
+            log("Writing the EEPROM (%d blocks)..." % len(todo)
+                if runs is None else "Writing %d changed byte(s) in %d "
+                "place(s)..." % (sum(n for _a, n in runs), len(runs)))
         failed = []
-        for i, a in enumerate(todo):
+        for i, (a, n) in enumerate(todo):
             c._check_stop()
-            if not c._write_block(a, image[a:a + BLOCK]):
+            if not c._write_block(a, image[a:a + n]):
                 failed.append(a)
             if on_percent:
                 on_percent((60 if verify else 100) * (i + 1) // len(todo))
@@ -1193,10 +1567,10 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
         bad = []
         if verify and log:
             log("Verifying...")
-        for i, a in enumerate(todo if verify else ()):
+        for i, (a, n) in enumerate(todo if verify else ()):
             c._check_stop()
-            back = c._read_block(a, BLOCK)
-            if back != image[a:a + BLOCK]:
+            back = c._read_block(a, n)
+            if back != image[a:a + n]:
                 bad.append(a)
             if on_percent:
                 on_percent(60 + 40 * (i + 1) // len(todo))
@@ -1205,6 +1579,9 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
                                "different bytes" % ", ".join("0x%03X" % a for a in bad))
         # Written and read back clean: reset it so it runs on the new EEPROM.
         # Last, and never a reason to call a good write a failure.
-        return WriteReport(version, todo, bool(verify), reset=c.reset())
+        return WriteReport(version, [a for a, _n in todo], bool(verify),
+                           reset=c.reset(), size=size,
+                           changes_only=runs is not None,
+                           bytes_written=sum(n for _a, n in todo))
     finally:
         c.end()

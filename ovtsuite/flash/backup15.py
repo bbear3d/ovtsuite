@@ -3,9 +3,9 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""KWHack ``.edc15bak`` full-ECU backup container (flash + EEPROM).
+"""``.edc15bak`` full-ECU backup container (flash + EEPROM).
 
-Byte-compatible with KWHack's ``Edc15CloneFile`` (format version 1)::
+The format, version 1::
 
     "KWHEC15B"  8 bytes magic
     u8          format version (1)
@@ -51,7 +51,7 @@ def parse(data):
     if len(data) < hdr + _HASH:
         raise BackupError("File is too short to be a valid .edc15bak backup.")
     if not is_backup(data):
-        raise BackupError("File does not have the KWHack .edc15bak header.")
+        raise BackupError("File does not have the .edc15bak header.")
     version, variant = data[8], data[9]
     if version != VERSION:
         raise BackupError("Unsupported .edc15bak format version %d." % version)

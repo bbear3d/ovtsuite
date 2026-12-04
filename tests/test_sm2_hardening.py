@@ -141,6 +141,8 @@ def test_the_can_poller_backs_off_gives_up_and_ends_its_realtime_thread(rt_calls
     waits = []
 
     class Dev:
+        lock = threading.RLock()
+
         def command(self, *a):
             raise S.Sm2Error("no reply")
 
@@ -156,6 +158,8 @@ def test_the_can_poller_backs_off_gives_up_and_ends_its_realtime_thread(rt_calls
 
 def test_the_can_poller_ends_its_realtime_thread_on_any_error(rt_calls):
     class Dev:
+        lock = threading.RLock()
+
         def command(self, *a):
             raise RuntimeError("boom")
 

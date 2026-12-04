@@ -94,7 +94,7 @@ def flash_edc16(ctx):
 ```
 
 `ctx.main_window(ctx.ref("edc16_lq"))` opens the main window on a reference
-file (named in `tools/help_shots/refs.json`, read from `Reference/`; a recipe
+file (named in `tools/help_shots/refs.json`, read from private reference data; a recipe
 whose file is missing is skipped). As in the app, the file is imported into a
 project -- named after the car in `Context.PROJECTS`, saved in a temporary
 folder -- and its tab starts out compared with the original;

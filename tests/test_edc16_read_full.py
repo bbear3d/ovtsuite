@@ -146,6 +146,50 @@ def test_upload_that_ends_early_fails_the_read(monkeypatch):
     assert "ended after" in str(ei.value)
 
 
+class FlakyEcu(Ecu):
+    """``write_can`` raises a plain ``KLineError`` -- the shape a
+    HEX-USB+CAN pure-silence stall or a bare "TP2.0: ECU disconnected"
+    takes, never ``PacketCorrupt``/``RangeRefused`` -- for one window of
+    calls, then works normally again. Proves ``read_flash`` reconnects
+    and resumes instead of failing the whole read over a transient
+    transport loss (``ovtsuite/flash/edc16.py``, ``Edc16Flash._upload``'s
+    reconnect-and-resume handling, added 2026-11-29)."""
+
+    def __init__(self, dead_from, dead_to, **kw):
+        super().__init__(**kw)
+        self.calls = 0
+        self.dead_from = dead_from
+        self.dead_to = dead_to
+
+    def write_can(self, can_id, payload, extended=False, timeout_ms=100):
+        self.calls += 1
+        if self.dead_from <= self.calls < self.dead_to:
+            raise KLineError("simulated transport stall")
+        super().write_can(can_id, payload, extended, timeout_ms)
+
+
+@pytest.mark.slow
+def test_read_reconnects_and_resumes_after_a_transient_transport_failure(monkeypatch):
+    # The window (calls 2000-2011) is deep inside the first upload's packet
+    # stream -- early enough fails get silently absorbed by Tp20Channel's
+    # own ack-retry (_tx_ack, up to 10 attempts) before ever reaching this
+    # module's reconnect-and-resume at all, which is a real pass too (this
+    # module's resilience is meant for what that one can't already cover),
+    # just not the one this test is for.
+    ecu = FlakyEcu(dead_from=2000, dead_to=2012)
+    out, stages = _read(monkeypatch, ecu)
+    assert _program(out) == bytes(_byte(a) for a in range(BASE, BASE + SIZE))
+    assert any("reconnect" in m.lower() for m in stages)
+
+
+@pytest.mark.slow
+def test_read_fails_if_the_transport_never_comes_back(monkeypatch):
+    ecu = FlakyEcu(dead_from=15, dead_to=10**9)       # never recovers
+    with pytest.raises(KLineError) as ei:
+        _read(monkeypatch, ecu)
+    assert "could not reconnect" in str(ei.value)
+
+
 class Recorder(Ecu):
     """Records every requestUpload start address."""
 

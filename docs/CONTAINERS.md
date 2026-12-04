@@ -104,12 +104,12 @@ meaning is not identified and they are not needed to decode; `decode()` /
 interchangeable with the tool that produced the original.
 
 Verified against `03G906016KN.MPC` / `03G906016KN_acpacker_patch.MPC`
-(`Reference/Binaries`) -- both are already-decoded 0x81000 images, and
+(private reference data) -- both are already-decoded 0x81000 images, and
 both round-trip losslessly through `encode()`/`decode()`.
 
 ### The trailer bytes: what's been ruled out
 
-10 real compressed `.mpc` samples (`Reference/Binaries/Encoded-MPC/`) were
+10 real compressed `.mpc` samples (private reference data) were
 checked for a formula -- they reduce to 6 distinct files once exact
 duplicates (identical image, identical compressed stream, identical
 trailer, just saved under different names) are collapsed. None of the
@@ -165,7 +165,7 @@ program-area checksum this image carries.
   `.mpc` file back, not the decoded one).
 - `ovtsuite dim-extract-mpc file.dim out.mpc [--compressed]` -- just the
   internal flash, as the plain 0x81000 (516 KB) image by default (the same
-  form the Reference/Binaries KN.MPC samples and `ovtsuite checksum` use),
+  form the private reference data KN.MPC samples and `ovtsuite checksum` use),
   or the compressed XOR-0xD9/zlib `.mpc` form (`--compressed` -- re-
   compressed fresh, with no trailer, unless chunk 1 was already in that
   form); a one-shot alternative to `dim-extract` when that's all you need.

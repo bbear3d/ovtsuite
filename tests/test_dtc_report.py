@@ -94,7 +94,7 @@ def test_edc16_kwp2000_status_is_a_bit_field():
 
 
 def test_edc16_read_of_the_u31_log():
-    """Reference/Logs/flash_filtered.txt: a 038997016Q answers 18 02 FF 00
+    """private reference data: a 038997016Q answers 18 02 FF 00
     with eight codes, all status 0x40."""
     from ovtsuite.flash.diag import _parse_dtcs, DTC_KWP2000
     body = bytes.fromhex("0840E240419740""4A344040B7404076404071404D5240461D40")

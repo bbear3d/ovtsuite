@@ -72,7 +72,7 @@ def _session_stub(cs, data):
     from ovtsuite.session import TunerSession as T
     s = types.SimpleNamespace(
         binfile=types.SimpleNamespace(data=bytearray(data)),
-        correct_program_area=False, last_checksum=None,
+        correct_program_area=False, fix_cvn=False, last_checksum=None,
         checksum_provider=lambda: cs, _checksum_cache=None)
     s._checksum_opts = types.MethodType(T._checksum_opts, s)
     s._checksum_key = types.MethodType(T._checksum_key, s)
@@ -83,14 +83,15 @@ def _session_stub(cs, data):
 
 def test_the_session_checks_the_digest_always():
     from ovtsuite.session import TunerSession as T
-    s = types.SimpleNamespace(correct_program_area=False)
+    s = types.SimpleNamespace(correct_program_area=False, fix_cvn=False)
     assert T._checksum_opts(s)["digest"] is True
     assert not hasattr(T, "write_digest")
     assert "write_digest" not in T.correct_checksums.__code__.co_varnames
     cs = _Cs()
     st = _session_stub(cs, b"fine")
     st.checksum_status()
-    assert cs.opts == [("verify", {"digest": True, "program_area": False})]
+    assert cs.opts == [("verify", {"digest": True, "program_area": False,
+                                  "fix_cvn": False})]
 
 
 def test_a_valid_image_found_by_the_background_check_is_not_corrected_again():

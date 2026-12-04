@@ -517,7 +517,7 @@ class Channel:
     def set_pwm(self, items, ioctl_id=0x8008):
         """Scanmatik SM2 vendor PWM / signal-generator ioctl (the "GPT"
         crank/cam outputs).  ``items`` is a sequence of (param_id, value)
-        ints -- param ids 0xC001..0xC00A (see flash.sm2_gpt).  Sent as a
+        ints -- param ids 0xC001..0xC00A).  Sent as a
         J2534 SCONFIG_LIST via the vendor ioctl (default 0x8008)."""
         items = [(int(p), int(v) & 0xFFFFFFFF) for p, v in items]
         arr = (SCONFIG * len(items))(*[SCONFIG(p, v) for p, v in items])
@@ -1172,8 +1172,9 @@ class BridgeTp20:
         self.opened = True
         self._note_dropped_params(r.get("params_used"))
 
-    #: Tp20Params fields a bridge built before the EDC16 pacing levels drops
-    NEWER_PARAMS = ("send_ms", "pace_from_start", "backoff_on_flow")
+    #: Tp20Params fields a bridge built before the EDC16 pacing levels (or,
+    #: tester_keepalive_ms, before 2026-11-29's tester keepalive) drops
+    NEWER_PARAMS = ("send_ms", "pace_from_start", "backoff_on_flow", "tester_keepalive_ms")
 
     def _note_dropped_params(self, used):
         """Log, once, when the bridge did not apply params we asked for -- a

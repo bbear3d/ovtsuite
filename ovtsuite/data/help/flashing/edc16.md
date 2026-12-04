@@ -5,7 +5,7 @@ order: 40
 # EDC16 engine ECUs
 
 Choose **EDC16** for Bosch EDC16 TDI ECUs. They talk over **K-line** (a KKL
-cable or a J2534 device) or, the later ones, over **CAN / TP 2.0** (a J2534
+cable or a J2534 device) or, the later ones, over **CAN-Bus** (TP 2.0; a J2534
 device or an OpenPort 2.0). Both transports offer the same buttons. The
 [EDC16 module](../modules/edc16/index.md) adds the tables and the checksum
 correction.
@@ -61,7 +61,7 @@ restart itself after a write; the ignition cycle does that.
 ### CAN
 
 Over CAN the speed box is greyed out and the read is made in 64 KB pieces.
-Leave the CAN rate at **500000 bit/s**.
+The CAN rate is 500000 bit/s.
 
 ## Blocks
 

@@ -76,7 +76,7 @@ MODULES: Dict[str, ModuleInfo] = {m.id: m for m in (
                "Aisin TR-60SN (09D) and TR-80SD TCUs: identification, and the 09D checksum.",
                ("aisin",)),
     ModuleInfo("vdo", "VDO Cluster",
-               "VDO Mk4 instrument clusters: EEPROM definitions, checksum, needle sweep.",
+               "VDO instrument clusters: EEPROM definitions, checksum, needle sweep.",
                ("vdo",)),
     ModuleInfo("hvac", "4F/4L HVAC",
                "Audi Climatronic 4F/4L HVAC: firmware variables and checksum.",

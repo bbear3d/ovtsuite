@@ -17,4 +17,4 @@ security:
   security_level: 3
   functions_needing_security: [coding]
 source: capture
-note: "6HP28 UDS sequence from Reference/Logs/VCDS-UDS-Trans.log: 10 03, 22 F1 9E/A2/87/89/91/A3/A5, 22 06 01 then 22 06 00 for the long coding. The read key lives in flash/crypto.zf6hp_read_key."
+note: "6HP28 UDS sequence from private reference data: 10 03, 22 F1 9E/A2/87/89/91/A3/A5, 22 06 01 then 22 06 00 for the long coding. The read key lives in flash/crypto.zf6hp_read_key."

@@ -59,7 +59,7 @@ def _flash_dialog(ctx, w, ecu):
     return ctx.keep(dlg)
 
 
-@shot("vdo-flash", "vdo/help", size=(900, 250),
+@shot("vdo-flash", "vdo/help", size=(920, 250),
       what="Tools > ECU read / write... with Cluster (VDO K-line) chosen")
 def vdo_flash(ctx):
     w = ctx.main_window(ctx.ref("vdo_vwk501"))
@@ -77,7 +77,7 @@ def hvac_main(ctx):
     return w
 
 
-@shot("hvac-flash", "hvac/help", size=(900, 250),
+@shot("hvac-flash", "hvac/help", size=(920, 250),
       what="Tools > ECU read / write... with Climatronic chosen")
 def hvac_flash(ctx):
     w = ctx.main_window(ctx.ref("hvac_4f"))

@@ -26,6 +26,10 @@ API (what :class:`ovtsuite.diag.gui_diag.DiagWindow` uses and the tests drive)::
         absent  addresses the gateway list says are not installed
         tips    {addr: tooltip}, optional
     set_summary(text) / set_scanning(bool) / set_footer(obd, vehicles, scans)
+    set_kline_scan(bool) / scan_scope()
+        on K-line the scan has a scope -- the common modules, every known
+        address, or the full range 00-7F -- with an estimate of its time
+        (``"common"`` / ``"known"`` / ``"full"``; "" when not on K-line)
     select(addr)  /  current_addr()  /  filter(text)  /  card_addrs()
 
 signals: ``selected(str)`` (a click / :meth:`select`; "" = nothing),
@@ -38,6 +42,8 @@ from typing import Dict, List, Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from . import kwp_addr as _addr
+from . import scan as _scan
 from .defs.schema import as_int
 from .gui_widgets import (button_qss, restyle, Chip, ClickableFrame, CountBadge, Dot, ElidedLabel, Tokens, mono_font, muted_label,
                           scaled_font, style_button, style_panel, tokens)
@@ -226,6 +232,7 @@ class ModuleRail(QtWidgets.QWidget):
         self._filter = ""
         self._scanning = False
         self._summary = ""
+        self._kline_scan = False
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(14, 14, 14, 10)
         lay.setSpacing(8)
@@ -243,6 +250,22 @@ class ModuleRail(QtWidgets.QWidget):
         self.summary = muted_label("")
         self.summary.setWordWrap(True)
         lay.addWidget(self.summary)
+        # K-line scan scope: each address that does not answer costs seconds of 5-baud
+        # init, so the default scan visits the common modules and the rest is opt-in
+        self.scope_box = QtWidgets.QWidget()
+        sl = QtWidgets.QVBoxLayout(self.scope_box)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(2)
+        self.scope_combo = QtWidgets.QComboBox()
+        self.scope_combo.setToolTip("Which addresses Scan all visits on K-line. Every address that does not "
+                                    "answer costs a few seconds of 5-baud init.")
+        self.scope_combo.currentIndexChanged.connect(self._update_estimate)
+        sl.addWidget(self.scope_combo)
+        self.scope_estimate = muted_label("")
+        self.scope_estimate.setWordWrap(True)
+        sl.addWidget(self.scope_estimate)
+        self.scope_box.setVisible(False)
+        lay.addWidget(self.scope_box)
         # the scrolling list
         self._scroll = QtWidgets.QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -338,6 +361,7 @@ class ModuleRail(QtWidgets.QWidget):
         self._absent = set(absent or ())
         self._tips = dict(tips or {})
         self._rebuild()
+        self._update_scope()
 
     def _clear(self, layout: QtWidgets.QLayout):
         while layout.count():
@@ -398,8 +422,27 @@ class ModuleRail(QtWidgets.QWidget):
             self._cards.pop(addr, None)
         if not (self.known_head.isChecked() or self._filter):
             return
+        # grouped by the J2178 address class of the row (Brakes, Climate, ...), the
+        # table's own order inside a group; rows that name no class go last
+        groups: Dict[str, list] = {}
         for row, info in self._known_rows:
-            self._add(self._known_lay, self._known_card(row, info))
+            groups.setdefault(_addr.class_title(row.get("j2178")), []).append((row, info))
+        order = [_addr.class_title(c) for c in _addr.CLASS_ORDER]
+        titles = [t for t in dict.fromkeys(order) if t in groups and t != "Other"]
+        titles += [t for t in groups if t not in titles and t != "Other"]
+        if "Other" in groups:
+            titles.append("Other")
+        grouped = len(titles) > 1 or (titles and titles[0] != "Other")
+        for title in titles:
+            if grouped:
+                label = QtWidgets.QLabel(title.upper())
+                label.setObjectName("rail_group_label")
+                label.setContentsMargins(2, 6, 0, 0)
+                label.setFont(scaled_font(label.font(), 0.8, True))
+                label.setStyleSheet("color: palette(placeholder-text);")
+                self._known_lay.addWidget(label)
+            for row, info in groups[title]:
+                self._add(self._known_lay, self._known_card(row, info))
         for c in self._cards.values():
             c.setSelected(c.addr == self._current)
 
@@ -440,6 +483,16 @@ class ModuleRail(QtWidgets.QWidget):
         else:
             sub = ", ".join(t.replace("K-line ", "K ").replace("TP 2.0 ", "TP ") for t in tags)
         tip = self._tips.get(addr) or (("Addresses known: " + ", ".join(tags)) if tags else "")
+        cls = row.get("j2178")
+        if cls and (row.get("kline") or {}).get("address") is not None:
+            ks = row.get("kwp_source")
+            tip += ("\n" if tip else "") + "K-line address class: %s (%s)" % (
+                _addr.class_title(cls), ("header recorded: %s" % ks) if ks in ("capture", "bench", "community")
+                else "convention, not verified")
+        prof = row.get("kwp_profile") or {}
+        if prof:
+            tip += ("\n" if tip else "") + "Learned on this computer: " + ", ".join(
+                "%s %s" % (k, v if not isinstance(v, dict) else "...") for k, v in prof.items() if k != "caps")
         if info is not None and info.reached is None and info.error:
             tip = (tip + "\n" if tip else "") + info.error
         return ModuleCard(addr, row.get("name", ""), sub, "", None, True, "known", tip, "",
@@ -451,6 +504,43 @@ class ModuleRail(QtWidgets.QWidget):
 
     def summary_text(self) -> str:
         return self._summary
+
+    def set_kline_scan(self, on: bool):
+        """Show the K-line scan scope (and its estimate) -- or hide it on CAN / UDS."""
+        self._kline_scan = bool(on)
+        self.scope_box.setVisible(self._kline_scan)
+        self._update_scope()
+
+    def scan_scope(self) -> str:
+        """``"common"`` / ``"known"`` / ``"full"`` on K-line, else ``""``."""
+        if not self._kline_scan:
+            return ""
+        return str(self.scope_combo.currentData() or "common")
+
+    def scope_counts(self) -> Dict[str, int]:
+        rows = self._rows
+        return {"common": len(_scan.scannable(rows, "kline")),
+                "known": len(_scan.scannable(rows, "kline", "known")),
+                "full": 0x80}
+
+    def _update_scope(self):
+        counts = self.scope_counts()
+        cur = self.scope_combo.currentData() or "common"
+        self.scope_combo.blockSignals(True)
+        self.scope_combo.clear()
+        self.scope_combo.addItem("Common modules (%d)" % counts["common"], "common")
+        self.scope_combo.addItem("All known addresses (%d)" % counts["known"], "known")
+        self.scope_combo.addItem("Full range 00-7F (%d)" % counts["full"], "full")
+        i = self.scope_combo.findData(cur)
+        self.scope_combo.setCurrentIndex(max(0, i))
+        self.scope_combo.blockSignals(False)
+        self._update_estimate()
+
+    def _update_estimate(self):
+        counts = self.scope_counts()
+        n = counts.get(str(self.scope_combo.currentData() or "common"), 0)
+        self.scope_estimate.setText("%d addresses, %s if none answers (each module that does adds a few "
+                                    "seconds)" % (n, _scan.estimate_text(_scan.estimate_kline_seconds(n))))
 
     def set_scanning(self, on: bool):
         self._scanning = bool(on)
@@ -594,6 +684,7 @@ class ConnectByAddressDialog(QtWidgets.QDialog):
         note = muted_label("Over " + how + ". The protocol is whatever the module answers with.")
         note.setWordWrap(True)
         f.addRow(note)
+        self._build_advanced(f)
         self.bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
                                              | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.bb.accepted.connect(self.accept)
@@ -604,6 +695,73 @@ class ConnectByAddressDialog(QtWidgets.QDialog):
         self.req.textChanged.connect(self._validate)
         self.resp.textChanged.connect(self._validate)
         self._validate()
+
+    # ----------------------------------------------------------- advanced
+    def _build_advanced(self, form: QtWidgets.QFormLayout):
+        """K-line only: the choices OVT Diag normally makes by itself. Everything
+        defaults to Auto, which is what a plain connect does."""
+        self.advanced_box = QtWidgets.QGroupBox("Advanced")
+        self.advanced_box.setCheckable(True)
+        self.advanced_box.setChecked(False)
+        self.advanced_box.setVisible(self.transport == "kline")
+        af = QtWidgets.QFormLayout(self.advanced_box)
+        self.adv_baud = QtWidgets.QComboBox()
+        for text, v in (("Auto", None), ("10400", 10400), ("9600", 9600), ("4800", 4800)):
+            self.adv_baud.addItem(text, v)
+        af.addRow("Baud rate:", self.adv_baud)
+        self.adv_parity = QtWidgets.QComboBox()
+        for text, v in (("Auto (odd, then even)", None), ("Odd only", "odd"), ("Even only", "even")):
+            self.adv_parity.addItem(text, v)
+        self.adv_parity.setToolTip("Parity of the 5-baud address byte. The standard says odd; an even-parity "
+                                   "module exists (the Bosch RB4/RB8 cluster).")
+        af.addRow("Address parity:", self.adv_parity)
+        self.adv_init = QtWidgets.QComboBox()
+        for text, v in (("Auto", None), ("5-baud init", "slow"), ("Fast init", "fast")):
+            self.adv_init.addItem(text, v)
+        self.adv_init.setToolTip("Fast init (ISO 14230) is addressed to the module's request address; if nothing "
+                                 "answers, the 5-baud init follows.")
+        af.addRow("Init:", self.adv_init)
+        self.adv_header = QtWidgets.QComboBox()
+        for text, v in (("Auto", None), ("No address bytes", "none"), ("This address:", "addr")):
+            self.adv_header.addItem(text, v)
+        self.adv_header.setToolTip("The address the module is asked at (the target byte of the KWP2000 frame). "
+                                   "It is often not the 5-baud address: an EDC16 woken at 01 is asked at 10.")
+        self.adv_header_addr = QtWidgets.QLineEdit()
+        self.adv_header_addr.setMaxLength(2)
+        self.adv_header_addr.setPlaceholderText("hex")
+        self.adv_header_addr.setValidator(QtGui.QRegularExpressionValidator(
+            QtCore.QRegularExpression("[0-9A-Fa-f]{1,2}"), self.adv_header_addr))
+        hr = QtWidgets.QHBoxLayout()
+        hr.addWidget(self.adv_header, 1)
+        hr.addWidget(self.adv_header_addr)
+        af.addRow("Request address:", hr)
+        self.adv_session = QtWidgets.QLineEdit()
+        self.adv_session.setMaxLength(2)
+        self.adv_session.setPlaceholderText("Auto (89, then 81, then 85)")
+        self.adv_session.setValidator(QtGui.QRegularExpressionValidator(
+            QtCore.QRegularExpression("[0-9A-Fa-f]{1,2}"), self.adv_session))
+        af.addRow("Session byte (hex):", self.adv_session)
+        form.addRow(self.advanced_box)
+
+    def advanced(self) -> dict:
+        """The advanced choices that differ from Auto (empty unless the group is open)."""
+        if self.transport != "kline" or not self.advanced_box.isChecked():
+            return {}
+        out = {}
+        if self.adv_baud.currentData():
+            out["baud"] = int(self.adv_baud.currentData())
+        if self.adv_parity.currentData():
+            out["parity"] = self.adv_parity.currentData()
+        if self.adv_init.currentData():
+            out["init"] = self.adv_init.currentData()
+        h = self.adv_header.currentData()
+        if h == "none":
+            out["header"] = "none"
+        elif h == "addr" and self.adv_header_addr.text().strip():
+            out["header"] = int(self.adv_header_addr.text().strip(), 16)
+        if self.adv_session.text().strip():
+            out["session"] = int(self.adv_session.text().strip(), 16)
+        return out
 
     def _ok(self) -> bool:
         if not self.addr.text().strip():
@@ -624,11 +782,41 @@ class ConnectByAddressDialog(QtWidgets.QDialog):
         n = int(self.addr.text().strip(), 16)
         def num(edit):
             return int(edit.text().strip(), 16) if edit.text().strip() else None
-        return row_for_address(self.transport, n, num(self.dest), num(self.req), num(self.resp), self._known)
+        return row_for_address(self.transport, n, num(self.dest), num(self.req), num(self.resp), self._known,
+                               self.advanced())
+
+
+def apply_advanced(row: dict, adv: Optional[dict]) -> dict:
+    """``row`` with the advanced K-line choices applied (a copy; the table's row
+    is never changed): the baud rate, parity and init as the row's ``kline``
+    fields, the request address and session byte as the first things its profile
+    names. A header or session that does not answer is still searched."""
+    if not adv:
+        return row
+    out = dict(row)
+    kline = dict(out.get("kline") or {})
+    prof = dict(out.get("kwp_profile") or {})
+    if "baud" in adv:
+        kline["baud"] = int(adv["baud"])
+    if "parity" in adv:
+        kline["parity"] = adv["parity"]
+    if "init" in adv:
+        kline["init"] = adv["init"]
+        prof["init"] = adv["init"]
+    if "header" in adv:
+        prof["header"] = adv["header"]
+        prof.pop("keyword", None)                   # asked for by the user: whatever the module reports
+    if "session" in adv:
+        prof["session"] = int(adv["session"])
+    out["kline"] = kline
+    if prof:
+        out["kwp_profile"] = prof
+    return out
 
 
 def row_for_address(transport: str, number: int, dest: Optional[int] = None, request: Optional[int] = None,
-                    response: Optional[int] = None, known: Optional[dict] = None) -> dict:
+                    response: Optional[int] = None, known: Optional[dict] = None,
+                    advanced: Optional[dict] = None) -> dict:
     """The row a connection by address uses for ``transport``: the table's
     own when ``known`` has the address, else a synthetic ``Module XX``
     carrying the address the transport needs."""
@@ -648,8 +836,10 @@ def row_for_address(transport: str, number: int, dest: Optional[int] = None, req
     else:
         if request is not None and response is not None:
             row["isotp"] = dict(row.get("isotp") or {}, request=request, response=response)
+    if transport == "kline":
+        row = apply_advanced(row, advanced)
     return row
 
 
-__all__ = ["ModuleRail", "ModuleCard", "ConnectByAddressDialog", "row_for_address", "protocol_chip",
+__all__ = ["ModuleRail", "ModuleCard", "ConnectByAddressDialog", "row_for_address", "apply_advanced", "protocol_chip",
            "address_tags", "RAIL_WIDTH", "EMPTY_TEXT"]

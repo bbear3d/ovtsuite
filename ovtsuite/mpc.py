@@ -28,7 +28,7 @@ MPC5xx flash image (PowerPC, vector table at 0) followed by 4 KiB of
 ``0xFF``. That is the same size ``ovtsuite.edc16.checksum16.SIZE_KN`` checks for.
 
 Verified against ``03G906016KN.MPC`` / ``03G906016KN_acpacker_patch.MPC``
-(Reference/Binaries): both round-trip through :func:`encode`/:func:`decode`
+(private reference data): both round-trip through :func:`encode`/:func:`decode`
 byte-for-byte, and both carry a valid ``ovtsuite.edc16.checksum16`` internal-flash
 checksum once decoded.
 """

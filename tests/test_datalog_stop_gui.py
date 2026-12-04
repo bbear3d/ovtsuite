@@ -105,7 +105,7 @@ def _recording(pane, tmp_path, rows=3, gen=7):
     log = L.DataLog(channels=chans)
     t0 = datetime(2026, 10, 14, 9, 0, 0)
     with open(path, "w", encoding="utf-8", newline="") as fh:
-        w = L.KwhackWriter(fh, chans)
+        w = L.NativeWriter(fh, chans)
         for i in range(rows):
             w.row(t0 + timedelta(seconds=i * 0.2), ["%d rpm" % (800 + i)])
     w = _FakeWorker()
@@ -389,7 +389,7 @@ def _write_log(path, rows):
     for i in range(rows):
         log.append(t0 + timedelta(milliseconds=100 * i),
                    ["%d rpm" % (800 + i), "%d mbar" % (1000 + i)])
-    L.write_kwhack(path, log)
+    L.write_native(path, log)
 
 
 def test_the_view_model_serves_every_row(app, tmp_path):

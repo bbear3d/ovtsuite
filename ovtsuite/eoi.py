@@ -20,8 +20,8 @@ The integer part n picks table n, the fraction f blends table n+1 in:
   EOI (deg ATDC) = duration - SOI (deg BTDC); negative = before TDC. That is
   the convention Tune from logs uses.
 
-Both platforms were checked in disassembly (EDC15P 038906019GQ, EDC16
-03G906016KN); docs/EOI.md has the evidence. Which tables form the sets is
+Both platforms were checked against the ECU's own firmware (EDC15P
+038906019GQ, EDC16 03G906016KN); docs/EOI.md has the evidence. Which tables form the sets is
 platform knowledge, so the platform's module supplies it through the
 ``injection`` hook as :class:`InjectionModel` objects; everything here is
 generic. No Qt: the GUI (``gui_eoi``) and tests use it alike.

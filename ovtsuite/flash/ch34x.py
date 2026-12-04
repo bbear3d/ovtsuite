@@ -27,6 +27,7 @@ import time
 from typing import List, Optional, Tuple
 
 from .. import realtime as _realtime
+from .usbscan import one_at_a_time
 
 CH34X_PREFIX = "ch34x://"
 VID = 0x1A86
@@ -118,6 +119,7 @@ def _split_ident(ident: str):
     return ident, ""
 
 
+@one_at_a_time
 def list_ch34x_devices() -> List[Tuple[str, str]]:
     """(port name, label) for each CH340/CH341 bridge libusb can see."""
     if not _direct_supported():

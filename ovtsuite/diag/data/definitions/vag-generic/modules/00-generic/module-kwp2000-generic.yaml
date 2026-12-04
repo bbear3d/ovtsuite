@@ -1,0 +1,23 @@
+# A KWP2000 module nothing more specific describes: the defaults OVT Diag uses
+# so that any module that answers a KWP2000 wake-up can be identified and its
+# faults read. A module document that matches on the address or a part number
+# overrides every field here (the most specific document wins).
+#
+# Nothing in this document is a fact about a particular module: the session
+# ladder is the one kw1281test uses (0x89, then 0x81, then 0x85), the
+# identification record is left unnamed so the session tries readEcuIdentification
+# 9B and falls back to data identifiers when the module refuses it, and no
+# variant (adaptation, coding, actuator tests, login, security access) is
+# claimed -- those are proven on the EDC16 only and must come from a module
+# document of their own. Hence source: convention.
+kind: module
+match: { protocol: kwp2000 }
+name: Generic KWP2000 module
+kwp:
+  session: 0x89
+  sessions: [0x89, 0x81, 0x85]
+security:
+  functions_needing_security: []
+  functions_needing_login: []
+source: convention
+note: "Defaults for an unknown KWP2000 module; see ovtsuite/diag/kwp_addr.py for how its header is found."

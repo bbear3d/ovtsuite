@@ -38,7 +38,8 @@ SPECS: Dict[str, Dict[str, Any]] = {
         "entry_key": "modules",
         "entry": {"addr": "addr", "name": "str", "kline": "dict", "tp20": "dict", "isotp": "dict",
                   "generations": "list", "platform": "str", "kwp_header": "int", "bus": "str",
-                  "gateway": "dict"},
+                  "gateway": "dict", "j2178": "str", "kwp_header_candidates": "list",
+                  "kwp_header_by_keyword": "dict", "kwp_profile": "dict", "kwp_source": "str"},
         "entry_required": ("addr", "name"),
     },
     "module": {
@@ -266,7 +267,8 @@ def _check_addressing(body, where):
         if not isinstance(m, dict):
             continue
         a = m.get("addr")
-        for key, fields in (("kline", ("address", "init", "keybytes_kw1281")),
+        for key, fields in (("kline", ("address", "init", "keybytes_kw1281", "baud", "parity", "scan",
+                                       "fast_target")),
                             ("tp20", ("dest", "setup_id", "listen_id")),
                             ("isotp", ("request", "response", "functional"))):
             sub = m.get(key)
@@ -277,8 +279,14 @@ def _check_addressing(body, where):
                 continue
             for k, v in sub.items():
                 if k == "init":
-                    if v not in ("slow", "fast"):
-                        out.append("%s: module %s: kline.init must be slow or fast" % (where, a))
+                    if v not in ("slow", "fast", "auto"):
+                        out.append("%s: module %s: kline.init must be slow, fast or auto" % (where, a))
+                elif k == "parity":
+                    if v not in ("odd", "even", "both"):
+                        out.append("%s: module %s: kline.parity must be odd, even or both" % (where, a))
+                elif k == "scan":
+                    if v not in ("common", "known"):
+                        out.append("%s: module %s: kline.scan must be common or known" % (where, a))
                 elif k == "keybytes_kw1281":
                     if not isinstance(v, list):
                         out.append("%s: module %s: kline.keybytes_kw1281 must be a list" % (where, a))
@@ -287,6 +295,7 @@ def _check_addressing(body, where):
                         out.append("%s: module %s: %s.%s must be an integer" % (where, a, key, k))
                 else:
                     out.append("?%s: module %s: unknown field %s.%s" % (where, a, key, k))
+        out += _check_kwp_addressing(m, where, a)
         gw = m.get("gateway")
         if gw is not None:
             if not isinstance(gw, dict):
@@ -303,6 +312,57 @@ def _check_addressing(body, where):
     for g, info in gens.items():
         if not isinstance(info, dict):
             out.append("%s: generation %s must be a mapping" % (where, g))
+    return out
+
+
+def _check_kwp_addressing(m, where, a):
+    """The K-line header fields of an address-table row: ``j2178`` (a class of
+    the J2178-1 address ranges), ``kwp_header_candidates`` (addresses, ``wake``
+    or ``none``) and ``kwp_header_by_keyword`` (keyword -> header)."""
+    from ..kwp_addr import J2178_CLASSES, TESTER_MIN
+    out = []
+    cls = m.get("j2178")
+    if cls is not None and str(cls).lower() not in J2178_CLASSES:
+        out.append("%s: module %s: j2178 %r is not one of %s" % (where, a, cls, ", ".join(J2178_CLASSES)))
+
+    def header_ok(v):
+        if isinstance(v, str) and v.strip().lower() in ("wake", "none"):
+            return True
+        n = as_int(v, None)
+        return n is not None and 0 < n < TESTER_MIN
+
+    cands = m.get("kwp_header_candidates")
+    if isinstance(cands, list):
+        for v in cands:
+            if not header_ok(v):
+                out.append("%s: module %s: kwp_header_candidates entry %r is not an address 1..0xEF, "
+                           "'wake' or 'none'" % (where, a, v))
+    byk = m.get("kwp_header_by_keyword")
+    if isinstance(byk, dict):
+        for k, v in byk.items():
+            if as_int(k, None) is None or not header_ok(v):
+                out.append("%s: module %s: kwp_header_by_keyword %r: %r needs a keyword number and a header "
+                           "address, 'wake' or 'none'" % (where, a, k, v))
+    ks = m.get("kwp_source")
+    if ks is not None and ks not in SOURCES:
+        out.append("%s: module %s: kwp_source %r is not one of %s" % (where, a, ks, ", ".join(SOURCES)))
+    prof = m.get("kwp_profile")
+    if isinstance(prof, dict):
+        for k, v in prof.items():
+            if k == "header":
+                if not header_ok(v) or (isinstance(v, str) and v.strip().lower() == "wake"):
+                    out.append("%s: module %s: kwp_profile.header %r is not an address or 'none'" % (where, a, v))
+            elif k in ("session", "keyword"):
+                if as_int(v, None) is None:
+                    out.append("%s: module %s: kwp_profile.%s must be an integer" % (where, a, k))
+            elif k == "parity":
+                if v not in ("odd", "even"):
+                    out.append("%s: module %s: kwp_profile.parity must be odd or even" % (where, a))
+            elif k == "init":
+                if v not in ("slow", "fast"):
+                    out.append("%s: module %s: kwp_profile.init must be slow or fast" % (where, a))
+            elif k not in ("ident", "dtc", "caps"):
+                out.append("?%s: module %s: unknown field kwp_profile.%s" % (where, a, k))
     return out
 
 

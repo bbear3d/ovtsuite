@@ -1,7 +1,7 @@
 # ZF 6HP28 (GS19) live values over UDS, the DIDs the logger already names
 # (ovtsuite/datalog/zf6hp_uds_live.py). The seven transmission/ignition ones
 # were identified from Bear's capture of a workshop tool polling the box
-# (Reference/Logs/VCDS-UDS-Trans.log, 2026-10-06); the F4xx ones are SAE J1979
+# (private reference data, 2026-10-06); the F4xx ones are SAE J1979
 # PID data served through the TCU. Scaling that the capture did not fix is
 # left out (unit "count", no factor) rather than guessed: 2102/2103/2106/2104
 # and 0805 read as raw counts. Matched on the 8K0927158 part-number family

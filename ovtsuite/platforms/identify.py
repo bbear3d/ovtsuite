@@ -13,7 +13,8 @@ do (2,000+ images, see docs/MODULES_PLAN.md):
    ``.edc15`` says what it holds) -- except ``.edc16``, which may wrap any
    ECU image; an HVAC container is recognised by the caller, which passes
    ``hvac=True``;
-2. VDO -- exactly 2 KB with a cluster layout's anchors;
+2. VDO -- a cluster EEPROM size (512 bytes to 2 KB) with a cluster layout's
+   anchors;
 3. EDC15 -- a V4.1 dataset signature;
 4. ZF 8HP -- a ZF block descriptor placing itself at a calibration base;
 5. ZF 6HP -- ZF ident block or shift-schedule family, EDC16 descriptor absent;

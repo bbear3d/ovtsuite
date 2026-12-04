@@ -1273,12 +1273,17 @@ def _bring_forward(w):
         pass
 
 
-def ask_read(win, title, text, informative="", add_label=None, export=None):
+def ask_read(win, title, text, informative="", add_label=None, export=None,
+             targets=None, lead=""):
     """The "Read complete" prompt: ``"add"`` (to the project in front, offered
     when ``add_label`` is given), ``"new"`` (a new project), ``"export"`` (the
     read was saved to a file by ``export()``, which returns True when it
     saved) or None (discard the read -- confirmed first: a read is not easily
-    repeated)."""
+    repeated). With ``targets`` (:class:`gui_readtarget.Targets`: the binaries
+    of the project the read fits) it also offers ``"version"`` and
+    ``"branch"``, of the binary in ``targets.chosen``: a plain button for one
+    binary, a button with a menu of them for several. ``lead`` is a bold line
+    above the text (what the read took)."""
     if add_label is None and _read_prompt_skipped():
         return "new"
     SB = QtWidgets.QMessageBox.StandardButton
@@ -1286,10 +1291,21 @@ def ask_read(win, title, text, informative="", add_label=None, export=None):
     while True:
         box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question,
                                     title, text, SB.Cancel, win)
+        if lead:
+            import html as _html
+            box.setTextFormat(QtCore.Qt.TextFormat.RichText)
+            box.setText("<b>%s</b><br>%s" % (_html.escape(lead),
+                                              _html.escape(text)))
         if informative:
             box.setInformativeText(informative)
         add = (box.addButton(add_label, Role.AcceptRole)
                if add_label is not None else None)
+        ver = brn = None
+        picked = []                     # (mode, target) from a button's menu
+        if targets and add is not None:
+            from . import gui_readtarget as _rt
+            ver = _rt.add_button(box, "version", targets, picked)
+            brn = _rt.add_button(box, "branch", targets, picked)
         new = box.addButton("New project" if add is not None
                             else "Open as a new project",
                             Role.AcceptRole if add is None else Role.ActionRole)
@@ -1299,9 +1315,15 @@ def ask_read(win, title, text, informative="", add_label=None, export=None):
         _bring_forward(win)
         QtCore.QTimer.singleShot(0, lambda b=box: _bring_forward(b))
         box.exec()
+        if picked:                      # an entry of a version / branch menu
+            targets.chosen = picked[0][1]
+            return picked[0][0]
         hit = box.clickedButton()
         if add is not None and hit is add:
             return "add"
+        if ver is not None and hit in (ver, brn) and len(targets) == 1:
+            targets.chosen = targets[0]
+            return "version" if hit is ver else "branch"
         if hit is new:
             return "new"
         if exp is not None and hit is exp:
@@ -1330,15 +1352,21 @@ def export_read(win, data, name, eeprom=None, source=None) -> bool:
     return bool(written)
 
 
-def open_read(win, data, name, eeprom=None, source=None):
+def open_read(win, data, name, eeprom=None, source=None, took=None):
     """A read from a module goes straight into a project, with the read itself
     as the as-read original (the root of its history): into the active tab's
     project when the user says so, else a new, untitled project -- or, when
     the user says so, only to a file (Export to file...). It is in the
     crash-recovery store at once, before anything is saved. Returns the tab,
-    or None (nothing opened: exported, discarded or failed)."""
+    or None (nothing opened: exported, discarded or failed). ``took`` is the
+    seconds the read took, when the caller knows: it is said in the prompt
+    and kept in the read's ``source`` (``read_seconds``, ``read_bytes``)."""
     from .platforms.identify import identify, identify_read, read_info, read_name
     from .project import importers as _imp
+    from . import gui_readtarget as _rt
+    # a flash + EEPROM backup; a container read is counted by what it holds
+    both = _rt.read_size(data) + len(eeprom or b"")
+    source = _rt.with_timing(source, both, took)
     try:
         ident = identify_read(data)
     except Exception:
@@ -1349,13 +1377,36 @@ def open_read(win, data, name, eeprom=None, source=None):
     cur = win.current
     ref = getattr(cur, "project_ref", None)
     here = ref.doc if ref is not None else None
-    choice = ask_read(
-        win, "Read complete",
-        "Add this read to the project %s?" % here.title if here is not None
-        else "The read is complete. Open it as a new project?",
-        add_label="Add to %s" % here.title if here is not None else None,
-        export=lambda: export_read(win, data, name, eeprom=eeprom,
-                                   source=source))
+    targets = None
+    if here is not None:
+        targets = _rt.find(win, here, data, name, eeprom=eeprom)
+    while True:
+        choice = ask_read(
+            win, "Read complete",
+            "Add this read to the project %s?" % here.title if here is not None
+            else "The read is complete. Open it as a new project?",
+            lead=(_rt.lead_line(both, took, " flash + EEPROM",
+                                  _rt.read_size(data))
+                  if eeprom is not None else _rt.lead_line(both, took)),
+            add_label="Add new binary to project" if here is not None else None,
+            export=lambda: export_read(win, data, name, eeprom=eeprom,
+                                       source=source),
+            targets=targets)
+        if choice not in ("version", "branch"):
+            break
+        try:
+            ws = _rt.add(win, here, targets.chosen, choice, data, name,
+                         eeprom=eeprom, source=source)
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(win, "Read", str(ex))
+            continue                    # the read is not lost: ask again
+        try:
+            here.saver.snapshot({}, wait=False)     # protected before any save
+        except Exception:
+            pass
+        show_panel(win)
+        _bring_forward(win)
+        return ws
     if choice in (None, "export"):
         return None
     target = here if choice == "add" else None
@@ -1405,7 +1456,7 @@ def open_read(win, data, name, eeprom=None, source=None):
     return ws
 
 
-def open_eeprom_read(win, data, name, source=None):
+def open_eeprom_read(win, data, name, source=None, took=None):
     """An EEPROM read goes into a project too: with an EDC15 project in
     front, as a new branch of its ECU set ("EEPROM read <date>", from the
     version in the tab) whose EEPROM is the read -- the EEPROM editor and
@@ -1413,6 +1464,8 @@ def open_eeprom_read(win, data, name, source=None):
     EEPROM, opened with the EEPROM editor on it."""
     import time as _t
     from .project import importers as _imp
+    from . import gui_readtarget as _rt
+    source = _rt.with_timing(source, len(data), took)
     label = "EEPROM read %s" % _t.strftime("%Y-%m-%d %H:%M")
     cur = win.current
     ref = getattr(cur, "project_ref", None)
@@ -1430,7 +1483,8 @@ def open_eeprom_read(win, data, name, source=None):
         informative="It becomes a new branch, \"%s\", with the flash of the "
         "version in front and this EEPROM." % label if s is not None else "",
         add_label="Add to %s" % doc.title if s is not None else None,
-        export=lambda: export_read(win, data, name, source=source))
+        export=lambda: export_read(win, data, name, source=source),
+        lead=_rt.lead_line(len(data), took))
     if choice in (None, "export"):
         return None
     if choice == "add":
@@ -2810,6 +2864,100 @@ def export_raw(ws) -> None:
     base = os.path.splitext(ws.display_name().replace(" (unsaved)", ""))[0]
     if _write_export(ws, base + ".bin", "Binary files (*.bin)", data) and note:
         ws.statusBar().showMessage("Exported%s." % note, 8000)
+
+
+#: Where TunerSession.adopt_primary() remembers a C5-family EEPROM chip
+#: read's own byte order (0xAAAA/0x5555), every time one is opened.
+C5_BYTE_ORDER_SETTING = "vdo/c5_byte_order"
+
+
+def c5_remembered_byte_order() -> Optional[int]:
+    """The byte order (0xAAAA/0x5555) the last Audi C5-family EEPROM chip
+    read this app opened used -- the user's own EEPROM reader's convention,
+    not whatever any one working file happens to be in (that may be
+    someone else's read, a sample, a donor cluster...). None before any
+    chip file has ever been opened here."""
+    from . import branding
+    v = QtCore.QSettings(*branding.QSETTINGS).value(C5_BYTE_ORDER_SETTING, None)
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v in (0xAAAA, 0x5555) else None
+
+
+def c5_byte_order_shift_held() -> bool:
+    """Whether Shift is held right now -- the one-off override of the
+    remembered byte order (:func:`c5_byte_order_swapped`), captured at the
+    moment Export / "Encrypt/Decrypt..." is chosen, before any file
+    dialog takes the keyboard focus."""
+    return bool(QtWidgets.QApplication.keyboardModifiers()
+               & QtCore.Qt.KeyboardModifier.ShiftModifier)
+
+
+def c5_byte_order_swapped(own_flag: int, shift_held: bool) -> bool:
+    """Whether to write an Audi C5 chip file's 16-bit words the OTHER way
+    round from ``own_flag`` (the mask's own, as the file/target currently
+    has it): the remembered byte order (:func:`c5_remembered_byte_order`)
+    if one is known and differs, XORed with ``shift_held``
+    (:func:`c5_byte_order_shift_held`) -- a one-off override of that
+    default, never changing what is remembered.
+
+    Different EEPROM programmers read/write the chip's two bytes a word in
+    opposite order -- see ovtsuite.platforms.vdo_crypto; the cluster's own
+    cipher is unaffected either way, so this is purely about matching the
+    reader the file is headed for next."""
+    remembered = c5_remembered_byte_order()
+    default_swap = remembered is not None and remembered != own_flag
+    return default_swap != bool(shift_held)
+
+
+def export_c5_encrypted(ws) -> None:
+    """Export ▸ EEPROM, encrypted: the current working image (checksums
+    corrected in the copy), re-enciphered as this Audi C5-family cluster's
+    chip stores it -- the key this session opened it with, from a raw
+    EEPROM chip read (``TunerSession._c5_mask``; nothing without one, since
+    an OBD-only file never carries its own mask -- see
+    ovtsuite.platforms.vdo_crypto). Byte order defaults to your own EEPROM
+    reader's (the one remembered from the last chip file opened here, if
+    any; hold Shift to write the other way round instead --
+    :func:`c5_byte_order_swapped`)."""
+    s = ws.primary
+    mask = getattr(s, "_c5_mask", None) if s is not None else None
+    if mask is None:
+        from .platforms.vdo import AUDI_CLUSTER_NAME
+        QtWidgets.QMessageBox.information(
+            ws, "Export EEPROM, encrypted",
+            "This file's own encryption key is not known here -- only one "
+            "opened from a raw EEPROM chip read keeps it. Tools > "
+            "Encrypt/Decrypt... encrypts any working file of an "
+            + AUDI_CLUSTER_NAME + " whose key is known, or builds a chip "
+            "file for a DIFFERENT cluster, named by a read of it.")
+        return
+    swap = c5_byte_order_swapped(mask["flag"], c5_byte_order_shift_held())
+    from .platforms import vdo as _pvdo
+    from .platforms import vdo_crypto as _c5crypt
+    data = bytes(s.binfile.data)
+    try:
+        cs = s.checksum_provider()
+        if cs is not None and cs.is_supported(data):
+            data = bytes(cs.correct(data, **s._checksum_opts()))
+    except Exception:
+        pass                                  # a raw copy is still useful
+    encrypted = _c5crypt.encrypt(data, mask,
+                                 odometer_raw=s.c5_odometer_chip_bytes(data))
+    if swap:
+        encrypted = _pvdo.swap16(encrypted)
+    base = os.path.splitext(ws.display_name().replace(" (unsaved)", ""))[0]
+    if _write_export(ws, base + "_EEPROM.bin", "Binary files (*.bin)", encrypted):
+        remembered = c5_remembered_byte_order() is not None
+        ws.statusBar().showMessage(
+            "Exported, byte order %s (hold Shift when choosing Export for "
+            "the other way round)." % (
+                "swapped from this file's own" if swap else
+                "your own EEPROM reader's" if remembered else
+                "this file's own (no EEPROM read opened here yet to go by)"),
+            8000)
 
 
 def has_flash_and_mpc(ws) -> bool:

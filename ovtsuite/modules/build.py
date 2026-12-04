@@ -59,14 +59,33 @@ def _specs(src_pkg: str) -> Dict[str, "_api.ModuleSpec"]:
     return out
 
 
+def _git_ignored(src_pkg: str) -> set:
+    """Relative paths of the files under ``src_pkg`` that git is told to ignore
+    (``.gitignore``, or ``.git/info/exclude`` for work kept out of a release).
+    Empty outside a git checkout, e.g. in a staged copy."""
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+            cwd=src_pkg, capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return set()
+    return {p for p in out.decode("utf-8", "replace").split("\0") if p}
+
+
 def _walk(src_pkg: str) -> List[str]:
+    """The files of the package a release can carry: not byte-code, and not a
+    file git ignores (a local-only file left out of releases via
+    ``.git/info/exclude`` must not be swept in by walking the folder)."""
+    ignored = _git_ignored(src_pkg)
     out = []
     for d, dirs, names in os.walk(src_pkg):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
         for n in sorted(names):
             if n.endswith(SKIP_SUFFIX):
                 continue
-            out.append(os.path.relpath(os.path.join(d, n), src_pkg).replace(os.sep, "/"))
+            rel = os.path.relpath(os.path.join(d, n), src_pkg).replace(os.sep, "/")
+            if rel not in ignored:
+                out.append(rel)
     return out
 
 

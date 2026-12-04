@@ -157,33 +157,45 @@ def test_ecu_and_tcu_do_not_clobber_each_other(app):
         d_ecu.transport_box.setCurrentIndex(i)
     d_ecu._save_settings()
     assert not d_ecu._is_can()
-    # TCU tab (ZF6HP): CAN-only; pick a distinctive rate and remember it.
+    # TCU tab (ZF6HP): CAN-only; remember it.
     d_tcu = gui_flash.FlashDialog(_Window("zf6hp"))
     assert d_tcu._is_can()
-    k = d_tcu.can_rate.findData(125000)
-    assert k >= 0
-    d_tcu.can_rate.setCurrentIndex(k)
     d_tcu._save_settings()
     # Reopen the ECU tab: EDC16 kept K-line even though ZF6HP (CAN) saved last.
     again_ecu = gui_flash.FlashDialog(_Window("edc16"))
     assert not again_ecu._is_can()
-    # Reopen the TCU tab: ZF6HP kept its own CAN rate.
+    # Reopen the TCU tab: ZF6HP kept CAN.
     again_tcu = gui_flash.FlashDialog(_Window("zf6hp"))
-    assert again_tcu.can_rate.currentData() == 125000
+    assert again_tcu._is_can()
 
 
 def test_switching_module_in_the_dialog_recalls_its_settings(app):
     """Changing the ECU box live recalls THAT module's remembered setup."""
     seed = gui_flash.FlashDialog(_Window("zf6hp"))       # TCU tab seeds ZF6HP
-    k = seed.can_rate.findData(125000)
-    seed.can_rate.setCurrentIndex(k)
     seed._save_settings()
     d = gui_flash.FlashDialog(_Window("edc16"))          # open on EDC16...
     j = d.ecu_box.findText("ZF6HP")
     assert j >= 0
     d.ecu_box.setCurrentIndex(j)                         # ...switch to ZF6HP by hand
     assert d._ecu() == "ZF6HP"
-    assert d.can_rate.currentData() == 125000            # recalled, not EDC16's
+    assert d._is_can()                                   # recalled, not EDC16's K-line
+
+
+def test_there_is_no_can_rate_box_and_the_rate_is_the_saved_or_500000(app):
+    """The CAN bit-rate menu is gone from the flasher. A rate remembered for a
+    unit while it had one is still used; otherwise 500000."""
+    d = gui_flash.FlashDialog(_Window("zf6hp"))
+    assert not hasattr(d, "can_rate")
+    assert d._can_rate_for("ZF6HP") == 500000 and d._can_rate_for("EDC16") == 500000
+    s = QtCore.QSettings(*branding.QSETTINGS)
+    s.setValue("flash/can_rate/ZF6HP", 125000)
+    s.setValue("flash/can_rate/EDC16", 12345)             # not a rate the box offered
+    s.sync()
+    assert d._can_rate_for("ZF6HP") == 125000
+    assert d._can_rate_for("EDC16") == 500000
+    d._save_settings()                                     # saving never writes it back
+    assert "can_rate" not in d._module_values()
+    assert d._can_rate_for("ZF6HP") == 125000
 
 
 def test_old_flat_settings_migrate_once(app):

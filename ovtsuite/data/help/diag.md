@@ -1,7 +1,7 @@
 ---
 title: OVT Diag
 order: 58
-context: DiagWindow, NewVehicleDialog
+context: DiagWindow, NewVehicleDialog, ConnectByAddressDialog
 ---
 # OVT Diag
 
@@ -59,8 +59,37 @@ module with an open session. Modules that did not answer are listed under
 
 To reach a module the scan did not find, use **+ Connect by address...**, or
 use **All known addresses** to pick one from the generation's table (it is open
-the first time; after that it stays as you left it). Hover a row there to see
-which addresses the table knows for it.
+the first time; after that it stays as you left it). The table lists about sixty
+VAG modules, grouped under headings by the kind of unit (Engine, Transmission,
+Brakes, Steering, Restraints, Driver information, Climate, Doors, seats and
+comfort, Security, ...). Hover a row there to see which addresses the table
+knows for it and how far to trust them: only the engine, transmission, ABS and
+Bosch cluster headers come from a capture or a report; every other row is a
+convention, and OVT Diag finds what a module really answers when it connects.
+
+#### Connect by address
+
+**+ Connect by address...** asks for a module's address (two hex digits; the
+address the module is woken with). On K-line the **Advanced** group (closed by
+default; everything is *Auto*, which is what a normal connect does) lets you
+choose what OVT Diag otherwise works out itself:
+
+- **Baud rate** -- 10400, 9600 or 4800. Auto tries them in that order (or the
+  rate recorded the last time).
+- **Address parity** -- the standard says odd; an even-parity module exists (the
+  Bosch RB4/RB8 cluster). Auto tries odd, then even, when nothing answers.
+- **Init** -- the 5-baud init, or the ISO 14230 fast init (a 25 ms pulse, then a
+  start-communication request at 10400 baud). A fast init is addressed to the
+  module's *request address*; if nothing answers, the 5-baud init follows.
+- **Request address** -- the address the module is asked at. It is often not the
+  5-baud address: an EDC16 woken at 01 is asked at 10, an ABS woken at 03 at 28,
+  an automatic gearbox may answer with no address bytes at all. Auto uses what
+  the table or an earlier connection recorded, then looks.
+- **Session byte** -- the diagnostic session to open (hex). Auto tries 89, then
+  81, then 85.
+
+Whatever worked is remembered on the module's row in your local pack, so the
+next connection starts from it.
 
 At the bottom of the rail, **OBD Generic-II** and the **Garage** open the
 [vehicle tools](#vehicle-tools).
@@ -74,6 +103,28 @@ installation list first and visits only the modules the car says it has,
 including ones the table does not know. **Stop** ends the scan after the
 current module; a stopped scan is marked as such and the modules it never got
 to are listed as *not tried*, so it is not mistaken for a complete one.
+
+Over K-line each address that does not answer costs a few seconds of 5-baud
+init, so **Scan all** has a **scope** (under the summary in the rail), with the
+time it takes if none answers:
+
+- **Common modules** (the default, 16 addresses: engine, transmission, ABS,
+  climate, central electrics, airbags, instruments, gateway, immobilizer, central
+  locking, navigation, steering assist, comfort, headlights, radio, information
+  electronics) -- about a minute and a quarter.
+- **All known addresses** -- every row of the table, about sixty.
+- **Full range 00-7F** -- a deep scan of every 5-baud address, the ones the table
+  does not know included: about nine minutes. Use it on a car whose modules you
+  do not know. A module that answers is listed with the protocol and baud rate it
+  answered with and can be connected to like any other.
+
+An address is tried once; one that sends nothing back is skipped at once. For
+each module that answers, OVT Diag reads the keyword in the key bytes of its
+answer to the 5-baud init, which says whether the module takes a header with or
+without address bytes, and then finds the address the module is asked at from
+the table and the address class the module belongs to, probing only a few
+seconds at a time. A module is asked at the standard's timing (55 ms between
+requests, 5 ms between bytes) unless it is one that takes faster timing.
 
 With a vehicle selected the scan is saved to the garage and compared with the
 previous one: new and cleared faults, changed codings or software, modules
@@ -100,6 +151,10 @@ The tabs of a module:
   **Security access** buttons -- see [Writing to a module](diag/writing.md).
 - **Identification** -- what the module said about itself.
 - **Procedures** -- guided checks and jobs, see [Procedures](diag/procedures.md).
+
+**Explore...** (in the module header, KWP2000 modules) opens the read-only
+[module explorer](diag/explorer.md), which shows what a module with no
+definitions answers.
 
 Ctrl+K finds any of these by name; see below.
 

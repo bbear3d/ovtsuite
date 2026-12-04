@@ -82,7 +82,7 @@ for editing, the EEPROM held for the EEPROM editor. In the OVT Flasher it is
 saved as an `.ovt` project by default; save it that way, because the other
 choice, a raw `.bin`, keeps only the flash.
 
-The app never writes KWHack's `.edc15bak` backups. It still imports them —
+The app never writes `.edc15bak` backups. It still imports them —
 see [Files and backups](../modules/edc15/backups.md).
 
 When the set in the active tab holds an EEPROM — a **Read flash + EEPROM**, an EEPROM

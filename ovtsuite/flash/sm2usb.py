@@ -13,7 +13,7 @@ packets from pyusb gives the same device on Linux and macOS, and on Windows
 once a WinUSB/libusb driver is bound to it.
 
 What is established (read from ``smj2534.dll``, ``smusb64.sys`` and the three
-firmware images in Reference/Driver, identical in all three):
+firmware images in private reference data, identical in all three):
 
 * Frame, both directions: ``[b0][len u16 LE][chk]`` + ``len`` payload bytes with
   ``chk = (b0 + len_lo + len_hi + 0x55) & 0xFF``.  From the host ``b0`` is the
@@ -44,6 +44,7 @@ from typing import Deque, List, Optional
 
 from . import libusb_dll
 from . import openport as _op
+from .usbscan import one_at_a_time
 
 libusb_dll.prepare()          # PyUSB loads the bundled libusb (Windows) or the one libusb_locate finds (macOS/Linux)
 
@@ -241,6 +242,7 @@ class UsbTransport(_op.UsbTransport):
         return "SM2 (USB %04X:%04X%s)" % (VID, PID, (", S/N " + sn) if sn else "")
 
 
+@one_at_a_time
 def find_devices() -> List[str]:
     """Labels of the SM2s currently on USB that libusb can open."""
     try:
@@ -263,6 +265,7 @@ def find_devices() -> List[str]:
     return out
 
 
+@one_at_a_time
 def explain_absence() -> str:
     """Why :func:`find_devices` found nothing, in words a user can act on --
     "" when an SM2 is on the bus and openable."""

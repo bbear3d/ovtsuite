@@ -145,22 +145,27 @@ class StandaloneFlashHost:
     def before_flash_write(self):
         return True
 
-    def load_eeprom_read(self, data, name):
+    def load_eeprom_read(self, data, name, took=None):
         """An EEPROM read: saved like any read (an .ovt by default)."""
-        return self.load_from_image(data, name)
+        return self.load_from_image(data, name, took=took)
 
     # -- what the dialog hands back -------------------------------------------
-    def load_from_image(self, data, name, parent=None, eeprom=None):
+    def load_from_image(self, data, name, parent=None, eeprom=None, took=None):
         """A finished read. There is no tab to open it in, so ask where to
         put it: an .ovt project by default (the read is its original), or the
         raw image as read. Returns True when it was saved."""
         from .. import read_export as _rx
-        return bool(_rx.ask_save_read(parent, data, name, eeprom=eeprom,
-                                      source={"tool": "OVT Flasher"}))
+        from .. import gui_readtarget as _rt
+        return bool(_rx.ask_save_read(
+            parent, data, name, eeprom=eeprom,
+            source=_rt.with_timing({"tool": "OVT Flasher"},
+                                   _rt.read_size(data) + len(eeprom or b""),
+                                   took)))
 
-    def load_backup(self, flash, eeprom, path=None, name=None):
+    def load_backup(self, flash, eeprom, path=None, name=None, took=None):
         """A full backup (flash + EEPROM): saved like any read, as one
         project."""
         return self.load_from_image(
             flash, name or "ECU-backup-%s"
-            % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), eeprom=eeprom)
+            % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), eeprom=eeprom,
+            took=took)

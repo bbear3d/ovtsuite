@@ -94,10 +94,9 @@ CREDITS: Tuple[Credit, ...] = (
     # -- incorporated code ---------------------------------------------------
     Credit(
         "kw1281test",
-        "KW1281 / KWP2000 dialogs and diagnostics, the FTDI K-line interface, "
+        "KW1281 / KWP2000 dialogs and diagnostics (including the header-address probe and the stale-byte drain), the FTDI K-line interface, "
         "EDC15 flash, boot-mode and seed/key algorithms with their C167 "
-        "loaders, and the VDO cluster unlock and key finder (ported via "
-        "KWHack, the author's fork)",
+        "loaders, and the VDO cluster unlock and key finder",
         "Copyright (c) 2021 Greg Menounos and the kw1281test contributors",
         "MIT", INCORPORATED, "https://github.com/gmenounos/kw1281test",
         ("MIT-kw1281test.txt",)),
@@ -182,7 +181,7 @@ CREDITS: Tuple[Credit, ...] = (
         "BSD-3-Clause", RUNTIME, "https://github.com/eblot/pyftdi", dists=("pyftdi",)),
     Credit(
         "libusb", "USB back end for PyUSB (libusb-1.0.dll in the 64-bit Windows build; "
-        "a libusb-1.0 dylib in the macOS app when one was available at build time)",
+        "a universal2 libusb-1.0 dylib in the macOS app)",
         "Copyright (c) Johannes Erdfelt, Daniel Drake, Peter Stuge, Nathan Hjelm, "
         "Pete Batard and the libusb contributors",
         "LGPL-2.1-or-later", RUNTIME, "https://libusb.info/",

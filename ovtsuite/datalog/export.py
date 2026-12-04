@@ -28,7 +28,7 @@ class Format:
 FORMATS = (
     Format("ovt", "OVT-Suite log (CSV)",
            "The log's own layout: a marker line, the labels and one row per sample with the "
-           "values as the logger shows them. KWHack writes and reads the same layout.",
+           "values as the logger shows them.",
            "_ovt"),
     Format("vcds_advmb", "VCDS CSV - advanced measuring blocks (ADVMB)",
            "The layout recent VCDS writes for advanced measuring blocks: a marker row of "
@@ -76,7 +76,7 @@ def export(path: str, log: "_lf.DataLog", key: str,
     classic export that splits the log into files)."""
     opt = options or Options()
     if key == "ovt":
-        _lf.write_kwhack(path, log)
+        _lf.write_native(path, log)
         return [path]
     if key == "vcds_advmb":
         _lf.write_vcds(path, log)

@@ -11,7 +11,7 @@ byte of a block is acknowledged by its complement before the next one is sent,
 so nothing ever forms a frame for it to flush. EDC15 measuring blocks and
 fault codes are KW1281, so on a J2534 cable they need this instead.
 
-A port of KWHack's ``PassThruKLineInterface`` (the path its EDC15 live data
+The PassThru K-line interface (the path EDC15 live data
 runs on over an OpenPort 2.0):
 
 * the channel is a raw **ISO 9141** channel with ``NO_CHECKSUM | K_LINE_ONLY``
@@ -109,6 +109,9 @@ class J2534RawKLine:
     is_kline = True
     direct = True
     prefer_fast_init = False             # the init is the device's 5-baud one
+    #: raw key bytes (``kb1, kb2``) of the last init; additive (see transport.KLine)
+    last_keybytes = None
+    last_start_reply = None
     #: line silence already behind a received byte when it is handed over:
     #: the device ends a message after P1_MAX (1 ms, :data:`_RAW_TIMING`) of
     #: it, so that much of KW1281's R6 has passed before the reply can be
@@ -328,6 +331,8 @@ class J2534RawKLine:
                              % kb.hex(" "))
         kb1, kb2 = kb[first], kb[first + 1]
         version = ((kb2 & 0x7F) << 7) + (kb1 & 0x7F)
+        self.last_keybytes = bytes((kb1, kb2))
+        self.last_start_reply = None
         self.last_sync = 0x55
         if self._trace:
             self._trace("tx", bytes([addr]))            # the 5-baud address

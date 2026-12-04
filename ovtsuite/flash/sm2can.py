@@ -37,6 +37,7 @@ from collections import deque
 from typing import Deque, Iterable, List, Optional
 
 from .. import realtime as _realtime
+from . import gilpace
 from . import j2534 as J
 from .sm2usb import Sm2, Sm2Error
 
@@ -55,6 +56,10 @@ OFF_BAUD, OFF_FILTERS = 124, 132
 CFG1_CONSTANTS = ((120, 1), (121, 2), (122, 1), (134, 0x0A), (136, 0x0A))
 PASS_ENTRY_WORD = 0x80000000
 MAX_DLC = 8
+POLL_TIMEOUT_MS = 500       # a poll reply to a busy bus takes 20-90 ms and sometimes 150+; a shorter wait
+                            # counts it lost and makes the next command (an ACK the ECU is waiting for) resynchronise first
+WRITE_TIMEOUT_MS = 1000     # the SM2 sometimes sits on a command for a few hundred ms on a busy bus; a frame
+                            # (an ACK) given up on at 100 ms is a failed read, one sent late usually is not
 POLL_BACKOFF_S = 0.005      # pause after a failed poll, so a dead cable cannot spin the thread
 POLL_GIVE_UP = 100          # consecutive failed polls (about 0.5 s plus the timeouts) before the poller stops
 
@@ -111,11 +116,12 @@ class Sm2CanChannel:
 
     def _run(self):
         _realtime.begin_thread()
+        gilpace.acquire()
         try:
             fails = 0
             while not self._stop.is_set():
                 try:
-                    self._poll(100)
+                    self._poll(POLL_TIMEOUT_MS)
                     fails = 0
                 except Sm2Error:
                     # A slow reply: Sm2.command resynchronises (drain + ping) before the
@@ -131,6 +137,7 @@ class Sm2CanChannel:
                     return
                 self._stop.wait(0.001)
         finally:
+            gilpace.release()
             _realtime.end_thread()
 
     # ---- set-up ----
@@ -180,11 +187,16 @@ class Sm2CanChannel:
                 self._rx.append((cid, data, ts))
 
     def _poll(self, timeout_ms: int = 100):
-        op = 0xC0 if self._ack else 0x80
-        pkt = self.dev.command(CMD_CAN, bytes([op]) + self.handle, timeout_ms)
-        if not pkt.ok:
-            raise Sm2Error("SM2 poll failed (status 0x%02X)" % pkt.status)
-        self._take(pkt)
+        # One command at a time, and the acknowledge decided inside it: a write
+        # from the caller between the choice and the send returns frames of its own,
+        # and a poll that then did not acknowledge them had the device send the same
+        # frames again -- a duplicated TP 2.0 frame splices extra bytes into a message.
+        with self.dev.lock:
+            op = 0xC0 if self._ack else 0x80
+            pkt = self.dev.command(CMD_CAN, bytes([op]) + self.handle, timeout_ms)
+            if not pkt.ok:
+                raise Sm2Error("SM2 poll failed (status 0x%02X)" % pkt.status)
+            self._take(pkt)
 
     def write_can(self, can_id: int, payload: bytes, extended: bool = False, timeout_ms: int = 100):
         """Queue one frame. Does not wait for the bus acknowledge."""
@@ -194,10 +206,11 @@ class Sm2CanChannel:
         if len(payload) > MAX_DLC:
             raise Sm2Error("CAN frame of %d bytes" % len(payload))
         body = b"\xC0" + self.handle + struct.pack("<II", len(payload), can_id) + payload
-        pkt = self.dev.command(CMD_CAN, body, max(timeout_ms, 100))
-        if not pkt.ok:
-            raise Sm2Error("SM2 refused the frame (status 0x%02X)" % pkt.status)
-        self._take(pkt)
+        with self.dev.lock:
+            pkt = self.dev.command(CMD_CAN, body, max(timeout_ms, WRITE_TIMEOUT_MS))
+            if not pkt.ok:
+                raise Sm2Error("SM2 refused the frame (status 0x%02X)" % pkt.status)
+            self._take(pkt)
 
     def read(self, max_msgs: int = 32, timeout_ms: int = 100) -> List[J.Msg]:
         deadline = time.monotonic() + timeout_ms / 1000.0

@@ -752,6 +752,13 @@ ovtsuite gui                       # the editor
 ovtsuite --flasher | --logger | --sniffer | --simulator | --converter | --diag
 ```
 
+On Linux a source checkout has no installed udev rule, so USB cables fail with
+*permission denied* until you install it once (then replug the cable):
+
+```
+packaging/linux/install-udev-rules.sh
+```
+
 The command line works on any file the installed modules support:
 
 ```
@@ -801,7 +808,7 @@ release, as the in-app updater checks its downloads against them
 (`tools/build_modules.py release-sums`). A signed Windows build also makes
 `dist/OVTSuite-Update-<previous>-to-<version>.zip`, a delta update package
 against the newest *published* release older than it (versions built but
-never published are skipped), kept in `Reference/AppReleases`: upload the
+never published are skipped), kept in private reference data: upload the
 package with the release too ([docs/UPDATES.md](docs/UPDATES.md)).
 `.\build.ps1 -CodeSign` (with `OVT_CODESIGN_ARGS`) also Authenticode-signs the
 executables and installers.

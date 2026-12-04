@@ -5,8 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """EDC15 external-flash and EEPROM read/write over K-line.
 
-Ported from KWHack ``EDC15/Edc15FlashVM.cs`` + ``EDC15/Edc15VM.cs`` (both
-bench-validated). The EDC15 is a C167 with either a 512 KB Am29F400BT or a 1 MB
+Bench-validated. The EDC15 is a C167 with either a 512 KB Am29F400BT or a 1 MB
 Am29F800BT; :class:`FlashLayout` captures the difference and
 :meth:`Edc15Flash.detect_layout` picks it on the ECU (see docs/edc15-1mb.md).
 Everything is done through a small RAM loader uploaded over KWP2000:
@@ -199,7 +198,7 @@ def _plausible_flash(data) -> bool:
 
 
 def eeprom_info(ee) -> dict:
-    """Decode the well-known EDC15 EEPROM fields (KWHack Edc15VM.GetEepromInfo)."""
+    """Decode the well-known EDC15 EEPROM fields."""
     ee = bytes(ee)
     skc = ee[0x12E] | (ee[0x12F] << 8)
     odo = (ee[0x1BF] + (ee[0x1C0] << 8) + (ee[0x1C1] << 16)

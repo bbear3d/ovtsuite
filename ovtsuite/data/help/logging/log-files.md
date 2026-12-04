@@ -5,8 +5,7 @@ order: 60
 # Log files
 
 Logs are CSV — kept in the car's project, or as files. The logger writes its
-own layout (the same one the KWHack tool uses, so logs move between the two
-unchanged), reads that layout and the VCDS CSV layouts, and exports to them.
+own layout, reads that layout and the VCDS CSV layouts, and exports to them.
 The **Log file** tab opens a log, charts it and shows its rows.
 
 ![The Log file tab with a ZF 6HP19 drive log](../images/log-viewer.png)
@@ -23,7 +22,7 @@ The **Log file** tab opens a log, charts it and shows its rows.
    recognised by itself.
 3. The line at the top right gives the file name, the number of channels and
    rows, the length in seconds and the layout, for example
-   "... - 8 channels, 1757 rows, 407.7 s (kwhack layout)".
+   "... - 8 channels, 1757 rows, 407.7 s (native layout)".
 4. **Click the chart** to put a cursor there: the matching row is selected in
    the table, and the legend shows every channel's value at that moment.
    Selecting a row in the table moves the cursor to it.
@@ -54,7 +53,7 @@ you pick from a list:
 
 | Format | Writes |
 |---|---|
-| **OVT-Suite log (CSV)** | the log's own layout (below), which KWHack also reads. A log opened from this layout is copied as it is. |
+| **OVT-Suite log (CSV)** | the log's own layout (below). A log opened from this layout is copied as it is. |
 | **VCDS CSV - advanced measuring blocks (ADVMB)** | the layout recent VCDS writes for advanced measuring blocks, any number of cells |
 | **VCDS CSV - classic (groups A, B and C)** | the layout VCDS wrote for KW1281 measuring blocks, which simple log viewers read: at most three groups of four cells to a log |
 

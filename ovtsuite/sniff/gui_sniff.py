@@ -14,7 +14,7 @@ The serial tap never writes to the port -- it only reads the bytes both
 sides put on the shared K-line and frames them (:mod:`kline`), following a
 negotiated link-speed change structurally: when it sees ``50 <session>
 <speed>`` it re-opens the port at the rate the speed byte encodes, and drops
-back to the start rate after a long silence.  KWHack's ``kline_sniffer.py``
+back to the start rate after a long silence.  K-line sniffer
 logs load as raw bytes and are framed the same way.
 
 What a J2534 device can and cannot see: on CAN a pass-all filter delivers
@@ -307,7 +307,7 @@ class FrameModel(QtCore.QAbstractTableModel):
         self.rows: List[tuple] = []          # (Record, text, kind, dt)
         self.t0 = None
         self.last_t = None
-        self.src_names = {}                  # "A" -> "J2534 CAN 500000", for the tooltip
+        self.src_names = {}                  # "A" -> "CAN-Bus 500000", for the tooltip
 
     def rowCount(self, _=QtCore.QModelIndex()):
         return len(self.rows)
@@ -425,7 +425,7 @@ def _device_key(spec):
 
 
 def _source_title(spec) -> str:
-    return {KIND_CAN: "J2534 CAN", KIND_KLINE: "J2534 K-line",
+    return {KIND_CAN: "CAN-Bus", KIND_KLINE: "K-line (interface)",
             KIND_SERIAL: "serial K-line tap"}[spec["kind"]]
 
 
@@ -437,8 +437,39 @@ def _source_label(sp) -> str:
     return "%s %d%s" % (_source_title(sp), sp["rate"], (" (%s)" % where) if where else "")
 
 
-class SourceRow(QtWidgets.QWidget):
-    """One additional capture source: kind, device, rate and options."""
+def src_bar(sid: str) -> str:
+    """The card's left-bar colour: the Source column's tint, darker."""
+    return src_color(sid).darker(170).name()
+
+
+_CHIPS = {"idle": ("#e6e6e6", "#4a4a4a"), "live": ("#d4efd9", "#17501f"),
+          "warn": ("#fbe6bd", "#6b3f00")}
+
+
+def _chip_style(lbl: QtWidgets.QLabel, text: str, state: str):
+    bg, fg = _CHIPS.get(state, _CHIPS["idle"])
+    lbl.setText(text)
+    lbl.setStyleSheet("background:%s; color:%s; border-radius:9px; padding:1px 9px;" % (bg, fg))
+
+
+def _style_card(frame: QtWidgets.QFrame, sid: str):
+    frame.setObjectName("srccard")
+    frame.setStyleSheet("QFrame#srccard { border: 1px solid palette(mid); "
+                        "border-left: 4px solid %s; border-radius: 6px; }" % src_bar(sid))
+
+
+def _issue_label() -> QtWidgets.QLabel:
+    w = QtWidgets.QLabel()
+    w.setStyleSheet("color: #b36b00;")
+    w.setWordWrap(True)
+    w.setVisible(False)
+    return w
+
+
+class SourceRow(QtWidgets.QFrame):
+    """One additional capture source, laid out as a card like source A: a top
+    line (id, kind, device, status chip), its options under it, and an inline
+    note when it cannot start."""
     changed = QtCore.Signal()
     removed = QtCore.Signal(object)
     rate_edited = QtCore.Signal(object)
@@ -446,12 +477,16 @@ class SourceRow(QtWidgets.QWidget):
     def __init__(self, sid: str, parent=None):
         super().__init__(parent)
         self.sid = sid
-        h = QtWidgets.QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
+        _style_card(self, sid)
+        col = QtWidgets.QVBoxLayout(self)
+        col.setContentsMargins(8, 6, 8, 6)
+        col.setSpacing(4)
+        h = QtWidgets.QHBoxLayout()
         self.lbl = QtWidgets.QLabel("<b>%s</b>" % sid)
+        self.lbl.setFixedWidth(18)
         h.addWidget(self.lbl)
         self.kind_box = QtWidgets.QComboBox()
-        for label, k in (("J2534 CAN", KIND_CAN), ("J2534 K-line", KIND_KLINE),
+        for label, k in (("CAN-Bus", KIND_CAN), ("K-line (interface)", KIND_KLINE),
                          ("Serial K-line tap", KIND_SERIAL)):
             self.kind_box.addItem(label, k)
         self.kind_box.currentIndexChanged.connect(self._kind_changed)
@@ -460,29 +495,47 @@ class SourceRow(QtWidgets.QWidget):
         self.dev_box.setSizeAdjustPolicy(
             QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.dev_box.setMinimumContentsLength(20)
+        self.dev_box.currentIndexChanged.connect(lambda _i: self.changed.emit())
         h.addWidget(self.dev_box, 1)
+        self.chip = QtWidgets.QLabel()
+        _chip_style(self.chip, "ready", "idle")
+        h.addWidget(self.chip)
+        col.addLayout(h)
+        o = QtWidgets.QHBoxLayout()
+        o.setContentsMargins(26, 0, 0, 0)
         self.rate_lbl = QtWidgets.QLabel("Rate:")
-        h.addWidget(self.rate_lbl)
+        o.addWidget(self.rate_lbl)
         self.rate_box = QtWidgets.QComboBox()
         self.rate_box.setEditable(True)
         self.rate_box.currentTextChanged.connect(lambda _t: self.rate_edited.emit(self))
-        h.addWidget(self.rate_box)
+        o.addWidget(self.rate_box)
         self.ext_chk = QtWidgets.QCheckBox("29-bit ids")
-        h.addWidget(self.ext_chk)
+        o.addWidget(self.ext_chk)
         self.proto_box = QtWidgets.QComboBox()
         self.proto_box.addItems(["ISO 14230", "ISO 9141"])
-        h.addWidget(self.proto_box)
+        o.addWidget(self.proto_box)
         self.loop_chk = QtWidgets.QCheckBox("Show own frames")
         self.loop_chk.setChecked(True)
-        h.addWidget(self.loop_chk)
+        o.addWidget(self.loop_chk)
         self.follow_chk = QtWidgets.QCheckBox("Follow speed changes")
         self.follow_chk.setChecked(True)
-        h.addWidget(self.follow_chk)
+        o.addWidget(self.follow_chk)
+        o.addStretch(1)
         self.rm_btn = QtWidgets.QPushButton("Remove")
         self.rm_btn.clicked.connect(lambda: self.removed.emit(self))
-        h.addWidget(self.rm_btn)
+        o.addWidget(self.rm_btn)
+        col.addLayout(o)
+        self.issue = _issue_label()
+        col.addWidget(self.issue)
         self.kind_box.setCurrentIndex(2)       # the usual second source: a KKL tap
         self._kind_changed()
+
+    def set_chip(self, text: str, state: str):
+        _chip_style(self.chip, text, state)
+
+    def set_issue(self, text: Optional[str]):
+        self.issue.setText(text or "")
+        self.issue.setVisible(bool(text))
 
     def kind(self) -> str:
         return self.kind_box.currentData()
@@ -530,7 +583,7 @@ class SnifferDialog(QtWidgets.QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Bus sniffer (J2534)")
+        self.setWindowTitle("Bus sniffer")
         try:
             from ..gui import app_icon
             self.setWindowIcon(app_icon())
@@ -538,6 +591,7 @@ class SnifferDialog(QtWidgets.QDialog):
             pass
         self._fit_to_screen(1180, 760)
         self._workers: dict = {}                  # source id -> running worker
+        self._retired: list = []                  # ended workers whose thread has not finished yet
         self._worker_specs: dict = {}             # source id -> the spec it was started from
         self._open_msgs: dict = {}
         self._writer: Optional[C.Writer] = None
@@ -553,42 +607,68 @@ class SnifferDialog(QtWidgets.QDialog):
         self._reorder = M.Reorderer()
         self._rows: List[SourceRow] = []
         self._src_checks: dict = {}               # source id -> "show" checkbox
+        self._dir = ""                            # a folder picked with "..."; else the default
+        self._chip_base: dict = {}                # source id -> what its status chip says while live
+        self._failed_src: set = set()
+        self._counts: dict = {}                   # source id -> records seen this run
         v = QtWidgets.QVBoxLayout(self)
 
-        # -- device row, then bus-settings row. These were one row, and its
-        # minimum width (~1430 px) set the whole window's: wider than a
-        # 1366 px laptop screen, so Start sat off the right edge.
+        # -- toolbar: what applies to the whole capture
+        bar = QtWidgets.QHBoxLayout()
+        self.add_src_btn = QtWidgets.QPushButton("Add source")
+        self.add_src_btn.setToolTip("Capture a second bus at the same time (for example a K-line "
+                                    "cable and a CAN device); records are merged by time")
+        self.add_src_btn.clicked.connect(self._add_source)
+        bar.addWidget(self.add_src_btn)
+        self.preset_btn = QtWidgets.QPushButton("CAN + K-line preset")
+        self.preset_btn.setToolTip("A = the CAN-Bus interface at 500000, B = serial K-line tap at "
+                                   "10400 (an FTDI cable is picked when one is plugged in)")
+        self.preset_btn.clicked.connect(self._preset)
+        bar.addWidget(self.preset_btn)
+        rb = QtWidgets.QPushButton("Refresh devices")
+        rb.clicked.connect(self._refresh_devices)
+        bar.addWidget(rb)
+        bar.addStretch(1)
+        self.start_btn = QtWidgets.QPushButton("Start")
+        self.start_btn.clicked.connect(self._toggle)
+        bar.addWidget(self.start_btn)
+        v.addLayout(bar)
+
+        # -- source A: a card like every other source (id, kind, device, status
+        # chip; options under it; an inline note when it cannot start)
+        self.card_a = QtWidgets.QFrame()
+        _style_card(self.card_a, self.PRIMARY)
+        ca = QtWidgets.QVBoxLayout(self.card_a)
+        ca.setContentsMargins(8, 6, 8, 6)
+        ca.setSpacing(4)
         row = QtWidgets.QHBoxLayout()
-        self.src_lbl = QtWidgets.QLabel("Source:")
+        self.src_lbl = QtWidgets.QLabel("<b>%s</b>" % self.PRIMARY)
+        self.src_lbl.setFixedWidth(18)
         row.addWidget(self.src_lbl)
         self.src_box = QtWidgets.QComboBox()
-        self.src_box.addItems(["J2534 device", "Serial K-line tap"])
+        self.src_box.addItems(["Interface", "Serial K-line tap"])
         self.src_box.setItemData(1, "An FTDI cable, or a K+DCAN cable switched to K, "
                                     "listening on the K-line", QtCore.Qt.ItemDataRole.ToolTipRole)
         self.src_box.currentIndexChanged.connect(self._source_changed)
         row.addWidget(self.src_box)
-        self.dev_lbl = QtWidgets.QLabel("  Device:")
-        row.addWidget(self.dev_lbl)
+        self.mode_box = QtWidgets.QComboBox()
+        self.mode_box.addItems(["CAN", "K-line"])
+        self.mode_box.setToolTip("The bus this interface listens on")
+        self.mode_box.currentIndexChanged.connect(self._mode_changed)
+        row.addWidget(self.mode_box)
         self.dev_box = QtWidgets.QComboBox()
         # a long device name must not widen the window; it elides instead
         self.dev_box.setSizeAdjustPolicy(
             QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.dev_box.setMinimumContentsLength(24)
         row.addWidget(self.dev_box, 1)
-        rb = QtWidgets.QPushButton("Refresh")
-        rb.clicked.connect(self._refresh_devices)
-        row.addWidget(rb)
-        self.add_src_btn = QtWidgets.QPushButton("Add source")
-        self.add_src_btn.setToolTip("Capture a second bus at the same time (for example a K-line "
-                                    "cable and a CAN device); records are merged by time")
-        self.add_src_btn.clicked.connect(self._add_source)
-        row.addWidget(self.add_src_btn)
-        self.start_btn = QtWidgets.QPushButton("Start")
-        self.start_btn.clicked.connect(self._toggle)
-        row.addWidget(self.start_btn)
-        v.addLayout(row)
+        self.chip_a = QtWidgets.QLabel()
+        _chip_style(self.chip_a, "ready", "idle")
+        row.addWidget(self.chip_a)
+        ca.addLayout(row)
 
         row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(26, 0, 0, 0)
         self.follow_baud = QtWidgets.QCheckBox("Follow speed changes")
         self.follow_baud.setChecked(True)
         self.follow_baud.setToolTip("Re-open the tap at the rate a 50 <session> <speed> response "
@@ -596,13 +676,7 @@ class SnifferDialog(QtWidgets.QDialog):
         self.raw_chk = QtWidgets.QCheckBox("Show raw bytes")
         self.raw_chk.setToolTip("Also list the unframed byte bursts of a serial tap")
         self.raw_chk.toggled.connect(self._rebuild_view)
-        self.mode_lbl = QtWidgets.QLabel("Mode:")
-        row.addWidget(self.mode_lbl)
-        self.mode_box = QtWidgets.QComboBox()
-        self.mode_box.addItems(["CAN", "K-line"])
-        self.mode_box.currentIndexChanged.connect(self._mode_changed)
-        row.addWidget(self.mode_box)
-        self.rate_lbl = QtWidgets.QLabel("  Bit rate:")
+        self.rate_lbl = QtWidgets.QLabel("Bit rate:")
         row.addWidget(self.rate_lbl)
         self.rate_box = QtWidgets.QComboBox()
         self.rate_box.setEditable(True)
@@ -617,9 +691,11 @@ class SnifferDialog(QtWidgets.QDialog):
         self.loop_chk.setChecked(True)
         row.addWidget(self.loop_chk)
         row.addWidget(self.follow_baud)
-        row.addWidget(self.raw_chk)
         row.addStretch(1)
-        v.addLayout(row)
+        ca.addLayout(row)
+        self.issue_a = _issue_label()
+        ca.addWidget(self.issue_a)
+        v.addWidget(self.card_a)
 
         # extra sources (B, C, ...) sit under the first one
         self.extra_layout = QtWidgets.QVBoxLayout()
@@ -655,6 +731,7 @@ class SnifferDialog(QtWidgets.QDialog):
         self.tp_only = QtWidgets.QCheckBox("TP 2.0 traffic only")
         self.tp_only.toggled.connect(self._rebuild_view)
         row3.addWidget(self.tp_only)
+        row3.addWidget(self.raw_chk)
         self.src_filter_lbl = QtWidgets.QLabel("Show sources:")
         self.src_filter_lbl.setVisible(False)
         row3.addWidget(self.src_filter_lbl)
@@ -739,6 +816,8 @@ class SnifferDialog(QtWidgets.QDialog):
         self._refresh_devices()
         self._mode_changed()
         self._source_changed()
+        self.dev_box.currentIndexChanged.connect(lambda _i: self._validate())
+        self._validate()
         self._set_default_path()
 
     # ---- the first source's widgets, as a worker would be asked for it ----
@@ -789,7 +868,6 @@ class SnifferDialog(QtWidgets.QDialog):
         row.rate_edited.connect(lambda r: self._apply_rate(r.sid))
         self._rows.append(row)
         self.extra_layout.addWidget(row)
-        self.src_lbl.setText("Source A:")
         self._refresh_send_targets()
         return row
 
@@ -799,17 +877,13 @@ class SnifferDialog(QtWidgets.QDialog):
         self._rows.remove(row)
         self.extra_layout.removeWidget(row)
         row.deleteLater()
-        if not self._rows:
-            self.src_lbl.setText("Source:")
         self._refresh_send_targets()
 
     def _source_changed(self):
         ser = self._serial()
-        self.dev_lbl.setText("  Port:" if ser else "  Device:")
         self.follow_baud.setVisible(ser)
         self.raw_chk.setVisible(ser or any(r.kind() == KIND_SERIAL for r in self._rows))
         self.mode_box.setVisible(not ser)
-        self.mode_lbl.setVisible(not ser)
         self.loop_chk.setVisible(not ser)
         if ser:
             self.mode_box.setCurrentIndex(1)           # K-line rates in the box
@@ -818,7 +892,7 @@ class SnifferDialog(QtWidgets.QDialog):
         self._refresh_devices()
 
     def _refresh_send_targets(self):
-        """The Send row's source box: every J2534 source (the serial tap only
+        """The Send row's source box: every interface source (the serial tap only
         listens, so there is nothing to send through)."""
         self.raw_chk.setVisible(self._serial() or any(r.kind() == KIND_SERIAL for r in self._rows))
         cur = self.send_src.currentData()
@@ -836,8 +910,9 @@ class SnifferDialog(QtWidgets.QDialog):
         self.tp_tpl_btn.setEnabled(can_send)
         self.send_data.setEnabled(can_send)
         self._send_target_changed()
-        self.send_btn.setToolTip("Send the frame through the J2534 device" if can_send else
-                                 "The serial K-line tap only listens; sending needs a J2534 device")
+        self._validate()
+        self.send_btn.setToolTip("Send the frame through the interface" if can_send else
+                                 "The serial K-line tap only listens; sending needs an interface")
 
     _SEND_TPL = {False: "81 10 F1 3E", True: "01 C0 00 10 00 03 01"}
 
@@ -850,6 +925,94 @@ class SnifferDialog(QtWidgets.QDialog):
             can = spec["kind"] == KIND_CAN
             if self.send_data.text().strip() in self._SEND_TPL.values():
                 self.send_data.setText(self._SEND_TPL[can])
+
+    # ---- per-source status chip and inline notes ----
+    def _card_parts(self, sid):
+        """(chip, issue label, row or None) of a source's card."""
+        if sid == self.PRIMARY:
+            return self.chip_a, self.issue_a, None
+        r = next((r for r in self._rows if r.sid == sid), None)
+        return (r.chip, r.issue, r) if r is not None else (None, None, None)
+
+    def _set_chip(self, sid, text, state):
+        chip, _iss, _r = self._card_parts(sid)
+        if chip is not None:
+            _chip_style(chip, text, state)
+
+    def _set_issue(self, sid, text):
+        _chip, iss, _r = self._card_parts(sid)
+        if iss is not None:
+            iss.setText(text or "")
+            iss.setVisible(bool(text))
+
+    def _issue_for(self, sp, seen) -> Optional[str]:
+        dev = sp["dev"]
+        if sp["kind"] == KIND_SERIAL:
+            if not dev:
+                return "Pick the serial port of the tap cable."
+        elif dev is None or (dev != OPENPORT_USB and not J.usable(dev)):
+            return "Pick an interface this app can open."
+        k = _device_key(sp)
+        if k in seen:
+            return "Same %s as source %s. A device or port can only be opened once." % (
+                "port" if sp["kind"] == KIND_SERIAL else "device", seen[k])
+        seen[k] = sp["id"]
+        return None
+
+    def _validate(self):
+        """Idle-time check of every source: a note on the card and a "needs fix"
+        chip, so a bad setup shows before Start is pressed."""
+        if self._workers or not hasattr(self, "chip_a"):
+            return
+        seen = {}
+        for sp in self._specs():
+            issue = self._issue_for(sp, seen)
+            self._set_issue(sp["id"], issue)
+            self._set_chip(sp["id"], "needs fix" if issue else "ready",
+                           "warn" if issue else "idle")
+
+    def _update_chips(self):
+        for sid, base in self._chip_base.items():
+            if sid in self._workers:
+                self._set_chip(sid, "%s \u00b7 %d rows" % (base, self._counts.get(sid, 0)), "live")
+
+    @staticmethod
+    def _set_rate_text(box, rate):
+        i = box.findText(str(rate))
+        if i >= 0:
+            box.setCurrentIndex(i)
+        else:
+            box.setEditText(str(rate))
+
+    def _preset(self):
+        """A = the J2534 / OpenPort device on CAN at 500000, B = a serial K-line
+        tap at 10400 (an FTDI cable when one is plugged in)."""
+        if self._workers:
+            return
+        self.src_box.setCurrentIndex(0)
+        self.mode_box.setCurrentIndex(0)                       # CAN
+        self._refresh_devices()
+        self._set_rate_text(self.rate_box, 500000)
+        i = self.dev_box.findData(OPENPORT_USB)
+        if i < 0:
+            i = next((k for k in range(self.dev_box.count())
+                      if self.dev_box.itemData(k) is not None), 0)
+        self.dev_box.setCurrentIndex(i)
+        row = next((r for r in self._rows if r.kind() == KIND_SERIAL), None)
+        if row is None:
+            row = self._rows[0] if self._rows else self._add_source()
+        if row is None:
+            return
+        row.kind_box.setCurrentIndex(2)                        # serial K-line tap
+        row.refresh_devices()
+        self._set_rate_text(row.rate_box, 10400)
+        j = next((k for k in range(row.dev_box.count())
+                  if any(t in row.dev_box.itemText(k).upper() for t in ("FT232", "FTDI"))), -1)
+        if j >= 0:
+            row.dev_box.setCurrentIndex(j)
+        self._validate()
+        self.status.setText("Preset: A is %s on CAN at 500000, B is a serial K-line tap at 10400. "
+                            "Check the devices, then press Start." % self.src_box.currentText())
 
     # ---- setup ----
     def _refresh_devices(self):
@@ -865,7 +1028,7 @@ class SnifferDialog(QtWidgets.QDialog):
         self.rate_box.clear()
         self.rate_box.addItems([str(r) for r in (CAN_RATES if can else KLINE_RATES)])
         self.rate_box.blockSignals(False)
-        self.rate_lbl.setText("  Bit rate:" if can else "  Baud:")
+        self.rate_lbl.setText("Bit rate:" if can else "Baud:")
         self.ext_chk.setVisible(can and not ser)
         self.proto_box.setVisible(not can and not ser)
         if not can:
@@ -881,16 +1044,24 @@ class SnifferDialog(QtWidgets.QDialog):
         except ValueError:
             return CAN_RATES[0] if self.mode_box.currentText() == "CAN" else KLINE_RATES[0]
 
+    @staticmethod
+    def default_dir() -> str:
+        """``Documents\\OVT-Suite\\Sniffer``, beside the flash trace logs."""
+        from ..flash import flashtrace
+        return os.path.join(flashtrace.documents_dir(), branding.APP_NAME or "OVT", "Sniffer")
+
     def _set_default_path(self):
-        from .. import recent as _recent
+        # the default folder, or the one the user last picked with "..." in this window
         self.path_edit.setText(os.path.join(
-            _recent.get_last_dir("log"), "capture_%s.log" % datetime.now().strftime("%Y%m%d_%H%M%S")))
+            self._dir or self.default_dir(),
+            "capture_%s.log" % datetime.now().strftime("%Y%m%d_%H%M%S")))
 
     def _pick_path(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Capture file", self.path_edit.text(), "Capture logs (*.log);;All files (*)")
         if path:
             self.path_edit.setText(path)
+            self._dir = os.path.dirname(path)
 
     # ---- run ----
     def _check_spec(self, sp) -> Optional[str]:
@@ -900,7 +1071,7 @@ class SnifferDialog(QtWidgets.QDialog):
             if not dev:
                 return who + "Pick the serial port of the tap cable."
         elif dev is None or (dev != OPENPORT_USB and not J.usable(dev)):
-            return (who + "Pick a J2534 device this app can open. A 32-bit-only DLL needs the "
+            return (who + "Pick an interface this app can open. A 32-bit-only DLL needs the "
                     "32-bit bridge: install a 32-bit Python (so 'py -3-32' works) or ship j2534bridge32.exe.")
         return None
 
@@ -944,6 +1115,7 @@ class SnifferDialog(QtWidgets.QDialog):
         if self.rec_chk.isChecked():
             path = self.path_edit.text().strip()
             try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
                 if multi:
                     header = branding.APP_NAME + " sniffer  %s  %d sources\n" % (
                         datetime.now().isoformat(timespec="seconds"), len(specs)) + "\n".join(
@@ -969,7 +1141,13 @@ class SnifferDialog(QtWidgets.QDialog):
             for sp in specs:
                 self._note_src(sp["id"])
         self._open_msgs = {}
+        self._chip_base = {}
+        self._counts = {}
+        self._failed_src = set()
         self._worker_specs = {sp["id"]: sp for sp in specs}
+        for sp in specs:
+            self._set_issue(sp["id"], None)
+            self._set_chip(sp["id"], "starting\u2026", "idle")
         for sp in specs:
             tag = sp["id"] if multi else ""
             self._framers[tag] = KL.Framer()
@@ -991,9 +1169,12 @@ class SnifferDialog(QtWidgets.QDialog):
         for r in self._rows:
             r.set_running(running)
         self.add_src_btn.setEnabled(not running)
+        self.preset_btn.setEnabled(not running)
 
     def _opened(self, sid, msg):
         self._open_msgs[sid] = msg
+        self._chip_base[sid] = msg.split(" via")[0].replace("Listening: ", "")[:48]
+        self._set_chip(sid, self._chip_base[sid], "live")
         if len(self._worker_specs) > 1:
             self.status.setText("Listening: " + "; ".join(
                 "%s: %s" % (k, m) for k, m in sorted(self._open_msgs.items())))
@@ -1017,6 +1198,7 @@ class SnifferDialog(QtWidgets.QDialog):
         sid = sid or self.PRIMARY
         self.status.setText("Tap %snow listening at %d baud" % (
             ("%s " % sid) if len(self._worker_specs) > 1 else "", baud))
+        self._chip_base[sid] = "tap %d baud" % baud
         row = next((r for r in self._rows if r.sid == sid), None)
         box = row.rate_box if row is not None else self.rate_box
         box.blockSignals(True)
@@ -1024,13 +1206,26 @@ class SnifferDialog(QtWidgets.QDialog):
         box.blockSignals(False)
 
     def _failed(self, msg, sid=None):
+        self._chip_base.pop(sid or self.PRIMARY, None)
+        self._failed_src.add(sid or self.PRIMARY)
+        self._set_chip(sid or self.PRIMARY, "failed", "warn")
         multi = len(self._worker_specs) > 1
         QtWidgets.QMessageBox.critical(
             self, "Sniffer", ("Source %s: %s" % (sid, msg)) if multi and sid else msg)
 
     def _ended(self, sid=None):
         sid = sid or self.PRIMARY
-        self._workers.pop(sid, None)
+        w = self._workers.pop(sid, None)
+        if w is not None and isinstance(w, QtCore.QThread):
+            # ``ended`` is emitted from inside the thread's run(), so the thread
+            # still holds a reference (its bound run method). Dropping ours now
+            # would free the QThread on its own thread and Qt aborts ("Destroyed
+            # while thread is still running"). Keep it until the thread is done.
+            self._retired.append(w)
+            w.finished.connect(lambda w=w: self._release(w))
+        self._chip_base.pop(sid, None)
+        if sid not in self._failed_src:
+            self._set_chip(sid, "stopped", "idle")
         if self._workers:
             return                                  # the others keep capturing
         # the last source is done: flush what the merge window still holds
@@ -1050,6 +1245,13 @@ class SnifferDialog(QtWidgets.QDialog):
             self.status.setText("Stopped.")
         self.start_btn.setText("Start")
         self.start_btn.setEnabled(True)
+        self._validate()
+
+    def _release(self, w):
+        try:
+            self._retired.remove(w)
+        except ValueError:
+            pass
 
     def _close_writer(self):
         """Close the capture file. It is written in release order as the
@@ -1079,7 +1281,7 @@ class SnifferDialog(QtWidgets.QDialog):
             return
         if not isinstance(w, SnifferWorker):
             QtWidgets.QMessageBox.information(
-                self, "Sniffer", "The serial K-line tap only listens. Sending needs a J2534 device.")
+                self, "Sniffer", "The serial K-line tap only listens. Sending needs an interface.")
             return
         try:
             data = bytes.fromhex(self.send_data.text().replace(" ", "").replace(",", ""))
@@ -1118,6 +1320,7 @@ class SnifferDialog(QtWidgets.QDialog):
             self._reorder.add(recs)
             recs = self._reorder.release(self._clock.now())
         self._ingest(recs, live=True)
+        self._update_chips()
 
     def _store(self, r):
         """Keep ``_records`` sorted by time (a late record from a slower source
@@ -1149,6 +1352,8 @@ class SnifferDialog(QtWidgets.QDialog):
         retime = False
         for r in recs:
             self._store(r)
+            k = r.src or self.PRIMARY
+            self._counts[k] = self._counts.get(k, 0) + 1
             if r.src:
                 self._note_src(r.src)
             if self._writer is not None and live:
@@ -1355,6 +1560,11 @@ class SnifferDialog(QtWidgets.QDialog):
         for w in list(self._workers.values()):
             try:
                 w.stop()
+                w.wait(3000)
+            except Exception:
+                pass
+        for w in list(self._retired):
+            try:
                 w.wait(3000)
             except Exception:
                 pass

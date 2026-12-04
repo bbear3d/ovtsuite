@@ -359,6 +359,9 @@ class RemoteKLine:
 
     is_tp20 = False
 
+    last_keybytes = None            # additive; see transport.KLine
+    last_start_reply = None
+
     def __init__(self, client, baud=10400, prefer_fast_init=True, target=0x10,
                  address=0x01, log=None):
         self.client = client
@@ -390,7 +393,10 @@ class RemoteKLine:
         else:
             reply = self.client.call("slow_init", address=address or self.address,
                                      baud=self.baud)
-        return _keyword(bytes.fromhex(reply.get("keyword", "")))
+        kw = bytes.fromhex(reply.get("keyword", ""))
+        self.last_keybytes = bytes(kw) if len(kw) == 2 else None     # additive; see transport.KLine
+        self.last_start_reply = None
+        return _keyword(kw)
 
     def stop_comm(self):
         """StopCommunication (0x82), for the fast-to-slow teardown before a write."""

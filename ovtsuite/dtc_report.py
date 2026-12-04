@@ -54,10 +54,9 @@ FORMAT = 1
 
 #: The VAG fault types ("Fehlerarten") of a KW1281 fault record -- the low
 #: 7 bits of its status byte -- as VAG scan tools name them. Source: the
-#: "Fehlerarten" list of VAG-COM's fault table (KWHack/Reference/Trouble
-#: Codes/5297Fehlertabelle_f_r_VAG.docx, German original; its English
-#: edition is a machine translation, so the words here are translated from
-#: the German). The list has no 0 and no 64-66, so those show as their
+#: "Fehlerarten" list of VAG-COM's fault table (the German original; its
+#: English edition is a machine translation, so the words here are
+#: translated from the German). The list has no 0 and no 64-66, so those show as their
 #: number; it also lists 192-194, which a 7-bit field cannot carry (bit 7
 #: is the sporadic flag) and so are left out. 35 is blank in the list: the
 #: type VAG gives a code whose number already says what failed (an OBD

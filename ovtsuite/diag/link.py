@@ -30,30 +30,34 @@ Log = Callable[[str], None]
 class Interface:
     data: Any                     # port string | j2534 Device | OPENPORT_USB | head unit
     label: str
-    kind: str                     # "serial" | "j2534" | "openport" | "remote"
+    kind: str                     # "serial" | "j2534" | "openport" | "remote" | "hexcan"
 
     @property
     def can_capable(self) -> bool:
-        return self.kind in ("j2534", "openport", "remote")
+        return self.kind in ("j2534", "openport", "remote", "hexcan")
 
     @property
     def kline_capable(self) -> bool:
-        return True                 # every entry: serial directly, J2534/OpenPort in hardware, remote via the car-side cable
+        # serial directly, J2534/OpenPort in hardware, remote via the car-side
+        # cable; a HEX-USB+CAN in its own protocol is CAN only
+        return self.kind != "hexcan"
 
 
 def interfaces() -> List[Interface]:
     """Every usable interface, serial cables first, then J2534 devices, the
     USB OpenPort, and paired head units."""
     out: List[Interface] = []
+    direct = None
     try:
         from ..flash import ftdi
-        for dev, label in ftdi.list_ftdi_ports():
+        direct = ftdi.list_ftdi_ports()
+        for dev, label in direct:
             out.append(Interface(dev, label, "serial"))
     except Exception:
         pass
     try:
         from ..flash import ports as _ports
-        for p in _ports.cable_ports():
+        for p in _ports.cable_ports(direct):
             label = p.device
             if p.description and p.description != "n/a":
                 label = "%s - %s" % (p.device, p.description)
@@ -79,6 +83,12 @@ def interfaces() -> List[Interface]:
     except Exception:
         pass
     try:
+        from ..flash import hexcan_link
+        for data, label in hexcan_link.list_devices():
+            out.append(Interface(data, label, "hexcan"))
+    except Exception:
+        pass
+    try:
         from ..flash import headunits
         for u in headunits.load():
             out.append(Interface(u, u.label, "remote"))
@@ -94,6 +104,13 @@ def interface_from_data(data: Any) -> Interface:
         return Interface(data, "SM2 (Direct-USB)", "openport")
     if getattr(data, "dll", None) is not None:
         return Interface(data, getattr(data, "label", str(data)), "j2534")
+    try:
+        from ..flash import hexcan_link
+        if hexcan_link.is_hexcan(data):
+            return Interface(
+                data, "Ross-Tech HEX-USB+CAN (S/N %s)" % hexcan_link.serial_of(data), "hexcan")
+    except ImportError:
+        pass
     if getattr(data, "host", None) is not None:
         return Interface(data, getattr(data, "label", str(data)), "remote")
     return Interface(str(data), str(data), "serial")
@@ -169,6 +186,9 @@ def open_device(iface: Interface):
         return OpenPort()
     if iface.kind == "j2534":
         return _j.open_device(iface.data)
+    if iface.kind == "hexcan":
+        from ..flash.hexcan_link import HexCanDevice
+        return HexCanDevice(iface.data)
     raise ValueError("%s is not a CAN device" % iface.label)
 
 
@@ -307,6 +327,8 @@ def open_link(iface: Interface, transport: str, module: dict, log: Optional[Log]
                 k = CanKLine(ch, dest=dest, log=log)
         return Link(k, [dev], "can", "TP 2.0 dest 0x%02X on %s" % (dest, iface.label))
     # ---- K-line
+    if not iface.kline_capable:
+        raise ValueError("%s carries CAN only; pick a K-line cable for this module" % iface.label)
     if iface.kind == "remote":
         from ..flash.remote import RemoteKLine
         client = _remote_client(iface, log)
@@ -315,8 +337,12 @@ def open_link(iface: Interface, transport: str, module: dict, log: Optional[Log]
     if iface.kind in ("j2534", "openport"):
         dev = open_device(iface)
         with _closing(dev):
-            if fast_init and not kw1281:
-                # a fast init is KWP2000 by definition: the whole-frame link
+            row_fast = ((module.get("kline") or {}).get("init") == "fast"
+                        or (module.get("kwp_profile") or {}).get("init") == "fast")
+            if (fast_init or row_fast) and not kw1281:
+                # a fast init is KWP2000 by definition: the whole-frame link (a row
+                # or learned profile that says "fast" gets it; the serial and
+                # remote links do the fast init per attempt, in the session)
                 from ..flash.kline_j2534 import J2534KLine
                 k = J2534KLine(dev, log=log, fast_init=True)
             else:
@@ -369,7 +395,7 @@ def _open_uds_link(iface: Interface, module: dict, log: Log, can_rate: int, bus:
                 io.pass_ids()          # a pass-all J2534 channel overflows when nobody reads it
                 return Link(UdsLink(io, [ch, dev], log=log), [], "uds",
                             "UDS 0x%03X<-0x%03X (raw CAN) on %s" % (tx, rx, iface.label))
-    if iface.kind == "openport":
+    if iface.kind in ("openport", "hexcan"):          # raw CAN + software ISO-TP
         dev = open_device(iface)
         with _closing(dev):
             ch = dev.connect(_j.CAN, can_rate)
@@ -439,6 +465,8 @@ def open_obd(iface: Interface, transport: str, log: Optional[Log] = None, can_ra
             ch.clear_rx()
             obd = ObdCan(ch, log)
         return obd, [ch, dev]
+    if not iface.kline_capable:
+        raise ValueError("%s carries CAN only; OBD-II over K-line needs a K-line cable" % iface.label)
     if iface.kind == "remote":
         from ..flash.remote import RemoteKLine
         client = _remote_client(iface, log)

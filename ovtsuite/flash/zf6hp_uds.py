@@ -41,7 +41,7 @@ retry counter); the probe sends at most one key per level to avoid tripping a
 lockout, and skips sendKey entirely in ``seed_only`` mode.
 
 Transport facts came from a real VCDS ISO-TP capture of a UDS airbag module on
-the same car (Reference/Logs/VCDS-Autoscan.log, ids 0x715/0x77F): single-frame
+the same car (private reference data, ids 0x715/0x77F): single-frame
 / first-frame / consecutive-frame framing, the tester flow-control frame
 ``30 00 01``, 0x55 padding to a full 8-byte CAN frame, and the ``7F xx 78``
 (requestCorrectlyReceived-ResponsePending) busy reply that must be waited out

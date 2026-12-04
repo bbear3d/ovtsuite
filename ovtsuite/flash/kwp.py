@@ -5,8 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """KWP2000 (ISO 14230) and KW1281 dialogs over a :class:`KLine`.
 
-Ported from KWHack's ``KW2000Dialog``/``Kwp2000Message`` and the parts of
-``KW1281Dialog`` the EDC15 flash/EEPROM paths need (Connect = receive the
+The parts of the KWP2000 and KW1281 dialogs the EDC15 flash/EEPROM paths need (Connect = receive the
 ECU's identification blocks, acknowledging each; EndCommunication).
 
 KWP2000 frame: ``[fmt][dest][src][len?][service][body...][cks]`` where
@@ -15,6 +14,8 @@ just ``1+len(body)`` address-less; a length byte follows when the count is
 over 63. The checksum is the 8-bit sum of everything before it.
 """
 import time
+from dataclasses import dataclass, field
+from typing import List, Optional
 
 from .transport import KLineError, KLineTimeout, LinkStopped, check_stop
 
@@ -139,18 +140,70 @@ def build_frame(service, body, exclude_addresses=False, dest=0x01, src=TESTER):
     return bytes(out)
 
 
+@dataclass
+class HeaderSearch:
+    """What :meth:`Kwp2000.search_header` found and how far it got.
+
+    ``found`` is True when a candidate drew a reply; ``candidate`` is then the
+    form that did (None = a header with no address bytes) and ``message`` the
+    reply, whose ``src`` (when the reply had address bytes) is the module's own
+    physical address. ``remaining`` are the candidates not yet tried when the
+    time budget ran out, so a caller can wake the module again and carry on."""
+    found: bool = False
+    candidate: Optional[int] = None
+    message: Optional["Message"] = None
+    tried: List[Optional[int]] = field(default_factory=list)
+    remaining: List[Optional[int]] = field(default_factory=list)
+    noise: int = 0                  # replies that arrived but were not an answer to the probe
+    elapsed: float = 0.0
+
+    @property
+    def source(self) -> Optional[int]:
+        return None if self.message is None else self.message.src
+
+
+@dataclass
+class ProbeResult:
+    """One request sent and classified without raising (:meth:`Kwp2000.probe`):
+    ``positive`` (service | 0x40 came back), ``negative`` (a 0x7F with ``nrc``),
+    ``none`` (nothing within the timeout) or ``unexpected`` (something framed
+    came back that is not an answer to this request)."""
+    outcome: str
+    service: int
+    request: bytes = b""
+    response: Optional["Message"] = None
+    nrc: Optional[int] = None
+
+    @property
+    def supported(self) -> bool:
+        """The service exists on the module: a positive answer, or a refusal
+        that is not serviceNotSupported (0x11)."""
+        return self.outcome == "positive" or (self.outcome == "negative" and self.nrc != 0x11)
+
+    @property
+    def data(self) -> bytes:
+        return b"" if self.response is None else bytes(self.response.body)
+
+
 class Kwp2000:
     """Minimal KW2000Dialog: send_receive with responsePending handling."""
 
     P3 = 0.055          # inter-message gap
     P4 = 0.005          # inter-byte gap
+    #: stale bytes seen while waiting P3 stop the listen after this many
+    DRAIN_MAX = 512
+    #: listen during the P3 wait and drop what the module left on the line (a
+    #: second reply frame, a late answer) instead of reading it as the start of
+    #: the next reply -- kw1281test's DrainForP3 (PR 226). Off: the flasher and
+    #: the logger keep the plain wait.
+    drain_p3 = False
 
     def __init__(self, link, controller=0x01, log=None):
         self.k = link
         self.controller = controller
         self._log = log or (lambda s: None)
         # fast timing (live data): the whole frame in one write, echoes
-        # drained together -- KWHack's "batched send"
+        # drained together (a "batched send")
         self.fast = False
         #: optional callable()->bool; a responsePending wait gives up when true
         self.is_stop = None
@@ -159,10 +212,14 @@ class Kwp2000:
         #: address, and not the engine ECU's 0x10 the others are asked at
         #: (see :meth:`detect_header`)
         self.addressless = False
-        #: resend a request whose bytes went out with a stall in between (the
-        #: ECU has dropped such a frame, and answers it with garbage or an NRC
-        #: 0x13): for a flasher whose requests can be repeated harmlessly
+        #: resend a request whose bytes went out with a stall in between, but
+        #: only once the ECU's own answer shows it dropped the frame (garbage,
+        #: or an NRC 0x13): a stalled frame the ECU did take is never sent
+        #: again, so an erase or a routine start cannot run twice
         self.stall_retry = False
+        #: (frame, service) of the last request that went out with a stall, until
+        #: its answer has been read; see :meth:`receive`
+        self._stalled = None
 
     def detect_header(self, candidates, probe=(0x1A, b"\x9B"), timeout=1.5):
         """Find the header form the module answers, once it is awake.
@@ -206,36 +263,276 @@ class Kwp2000:
                 except Exception:
                     pass
 
+    def search_header(self, candidates, probe=(0x3E, b""), first_timeout=1.0, next_timeout=0.3,
+                      budget_s=4.0, clock=None):
+        """Find the header form a woken module answers, within a time budget.
+
+        Unlike :meth:`detect_header` (whose behaviour the flasher relies on and
+        which is left as it was) this is bounded: a module ends its session when
+        the tester is silent for P3max (5 s by default), so one initialisation
+        affords only a few seconds of probing. The first candidate waits
+        ``first_timeout`` (the module may still be settling); the rest wait
+        ``next_timeout`` -- the standard's P2max is 50 ms, so 0.3 s is generous.
+        When ``budget_s`` has run out the search stops and says what is left
+        (``HeaderSearch.remaining``); the caller wakes the module again and
+        continues with those.
+
+        ``candidates``: ``None`` = no address bytes, an int = request addressed
+        to it. The probe is a read (tester present by default) and any framed
+        answer to it -- a negative response counts -- accepts the candidate; a
+        frame that is not an answer to the probe (a late reply to an earlier
+        one, another module) is counted as noise and does not. The receive
+        buffer is cleared before each candidate, so a late answer to a wrong
+        form cannot be mistaken for the next one's.
+
+        On success the dialog is left framing that way. Otherwise it is left as
+        it was. ``clock`` is ``time.monotonic`` unless a test injects one.
+
+        The probe (tester present, a negative response counting as an answer,
+        the receive buffer cleared after a silent candidate) follows kw1281test's
+        header probe (``CreateKwp2000Dialog``, PR 225; MIT, Copyright (c) 2021
+        Greg Menounos and the kw1281test contributors).
+        """
+        clock = clock or time.monotonic
+        link = self.k
+        res = HeaderSearch()
+        cands = list(candidates)
+        keep = (self.controller, self.addressless)
+        saved = None
+        try:
+            saved = link.read_timeout
+        except Exception:
+            saved = None
+        start = clock()
+        want_pos = (probe[0] | 0x40) & 0xFF
+        queue = list(cands)
+        retried = set()
+        try:
+            while queue:
+                if res.tried and clock() - start >= budget_s:
+                    break
+                cand = queue.pop(0)
+                try:
+                    link.read_timeout = first_timeout if not res.tried else next_timeout
+                except Exception:
+                    pass
+                self.addressless = cand is None
+                if cand is not None:
+                    self.controller = cand
+                clear = getattr(link, "clear_rx", None)
+                if clear is not None:
+                    try:
+                        clear()
+                    except Exception:
+                        pass
+                res.tried.append(cand)
+                try:
+                    self.send(probe[0], probe[1], _then_read=True)
+                    msg = self.receive()
+                except LinkStopped:
+                    raise
+                except KLineTimeout:
+                    continue
+                except KLineError:
+                    res.noise += 1
+                    continue
+                answers = (msg.service == want_pos
+                           or (msg.service == 0x7F and msg.body[:1] == bytes([probe[0]])))
+                if msg.src is not None and msg.dest not in (None, TESTER):
+                    answers = False
+                if answers and cand is not None and msg.src is not None and msg.src != cand:
+                    # A reply from another address than the one asked: a late
+                    # answer to an earlier candidate. The source byte is the
+                    # module's own address, so ask there next (once each).
+                    res.noise += 1
+                    if msg.src not in retried and 0 < msg.src < 0xF0:
+                        retried.add(msg.src)
+                        queue.insert(0, msg.src)
+                    continue
+                if not answers:
+                    res.noise += 1
+                    continue
+                res.found, res.candidate, res.message = True, cand, msg
+                break
+            if not res.found:
+                self.controller, self.addressless = keep
+            res.remaining = list(queue)
+            res.elapsed = clock() - start
+            return res
+        finally:
+            if saved is not None:
+                try:
+                    link.read_timeout = saved
+                except Exception:
+                    pass
+
+    def _drain_for_p3(self):
+        """The P3 wait with the line open: bytes that arrive are dropped (and
+        logged) and P3 restarts after each, because it counts from the module's
+        last byte; the listen ends after :attr:`DRAIN_MAX` bytes so a line that
+        never goes quiet cannot hang the tester. A link whose read timeout cannot
+        be set falls back to the plain wait and a buffer clear."""
+        link = self.k
+        try:
+            saved = link.read_timeout
+        except Exception:
+            saved = None
+        if saved is None:
+            time.sleep(self.P3)
+            clear = getattr(link, "clear_rx", None)
+            if clear is not None:
+                clear()
+            return
+        stale = []
+        try:
+            deadline = time.monotonic() + self.P3
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                link.read_timeout = left
+                try:
+                    stale.append(link.read_byte())
+                except LinkStopped:
+                    raise
+                except KLineTimeout:
+                    continue
+                deadline = time.monotonic() + self.P3
+                if len(stale) >= self.DRAIN_MAX:
+                    break
+        finally:
+            try:
+                link.read_timeout = saved
+            except Exception:
+                pass
+        if stale:
+            self._log("Dropped before request: %s" % " ".join("%02X" % b for b in stale))
+
+    def probe(self, service, body=b"", timeout=1.0):
+        """Send one request and say what came back, without raising for a
+        refusal or silence (kw1281test's ``Probe``). ``responsePending`` is
+        followed as usual. Reads only what the caller asks: this method sends
+        whatever service it is given, so a caller that probes a module it does
+        not own must restrict the services itself (OVT Diag's explorer does)."""
+        link = self.k
+        request = bytes([service]) + bytes(body)
+        saved = None
+        try:
+            saved = link.read_timeout
+            link.read_timeout = timeout
+        except Exception:
+            saved = None
+        try:
+            msg = self.send_receive(service, body)
+            return ProbeResult("positive", service, request, msg, None)
+        except NegativeResponse as ex:
+            return ProbeResult("negative", service, request, None, ex.nrc)
+        except LinkStopped:
+            raise
+        except KLineTimeout:
+            self._clear(link)
+            return ProbeResult("none", service, request)
+        except KLineError:
+            self._clear(link)
+            return ProbeResult("unexpected", service, request)
+        finally:
+            if saved is not None:
+                try:
+                    link.read_timeout = saved
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _clear(link):
+        clear = getattr(link, "clear_rx", None)
+        if clear is not None:
+            try:
+                clear()
+            except Exception:
+                pass
+
     def send(self, service, body=b"", exclude_addresses=False, _then_read=False):
         frame = build_frame(service, body, exclude_addresses or self.addressless,
                             dest=self.controller)
-        time.sleep(self.P3)
+        if self.drain_p3:
+            self._drain_for_p3()
+        else:
+            time.sleep(self.P3)
         if self.fast:
             (_write_then_read(self.k) if _then_read else self.k.write_bytes)(frame)
             return
-        for attempt in range(STALL_RETRIES if self.stall_retry else 1):
-            last = time.perf_counter()
-            stalled = False
-            for b in frame[:-1]:
-                self.k.write_byte(b)
-                _gap(self.P4)
-                now = time.perf_counter()
-                stalled = stalled or now - last > STALL_S
-                last = now
-            # the last byte's own echo wait is not a gap in the frame: the ECU
-            # already has all of it (and may have acted on it) -- only the gap
-            # BEFORE that byte counts
-            stalled = stalled or time.perf_counter() - last > STALL_S
-            self.k.write_byte(frame[-1])
-            if not stalled or not self.stall_retry:
-                return
-            # the host stalled mid-frame; let the ECU's receiver time out, drop
-            # whatever it answered to the broken frame, and send it again
-            time.sleep(0.3)
-            self.k.clear_rx()
+        self._stalled = None
+        if self._emit(frame) and self.stall_retry:
+            self._stalled = (frame, service)
+
+    def _emit(self, frame):
+        """Write one frame byte by byte with the P4 gaps; True when the host
+        stalled between two of its bytes (the ECU may have dropped it)."""
+        last = time.perf_counter()
+        stalled = False
+        for b in frame[:-1]:
+            self.k.write_byte(b)
+            _gap(self.P4)
+            now = time.perf_counter()
+            stalled = stalled or now - last > STALL_S
+            last = now
+        # the last byte's own echo wait is not a gap in the frame: the ECU
+        # already has all of it (and may have acted on it) -- only the gap
+        # BEFORE that byte counts
+        stalled = stalled or time.perf_counter() - last > STALL_S
+        self.k.write_byte(frame[-1])
+        return stalled
+
+    def _dropped(self, msg, service):
+        """Does this answer to a request sent with a stall show the ECU did
+        not take it: addressing that is not the module's, or an NRC 0x13
+        (incorrect length) to this service? (Any other answer, a positive
+        one included, is taken as genuine: the EEPROM loader answers a
+        request with another service's positive code.)"""
+        if msg.src is not None and (msg.dest != TESTER or (
+                not self.addressless and msg.src != self.controller)):
+            return True
+        return (msg.service == 0x7F and len(msg.body) >= 2
+                and msg.body[0] == service and msg.body[1] == 0x13)
 
     def receive(self):
+        """Read one message. After a request that went out with a host stall
+        (``stall_retry``) the answer decides whether the ECU took it: only an
+        answer that shows a dropped frame sends it again; silence, a positive
+        answer or any other NRC means the ECU has it, and it is not resent."""
+        pending, self._stalled = self._stalled, None
+        if pending is None:
+            return self._receive_message()
+        frame, service = pending
+        for attempt in range(STALL_RETRIES):
+            msg = self._receive_message(partial_is_garbage=True)
+            if msg is not None and not self._dropped(msg, service):
+                return msg
+            if attempt + 1 >= STALL_RETRIES:
+                break
+            # the ECU's receiver timed out on the broken frame; let it settle,
+            # drop what it answered, and send the request again
+            time.sleep(0.3)
+            self.k.clear_rx()
+            if not self._emit(frame):
+                # this time it went out whole: whatever it answers is genuine
+                return self._receive_message()
+        if msg is None:
+            raise KLineError("ECU kept answering garbage to service 0x%02X" % service)
+        return msg
+
+    def _receive_message(self, partial_is_garbage=False):
+        """One message off the line. ``partial_is_garbage``: a frame that
+        starts but does not complete is reported as None, not as a timeout."""
         fmt = self.k.read_byte()
+        try:
+            return self._receive_rest(fmt)
+        except (KLineTimeout, KLineError):
+            if partial_is_garbage:
+                return None
+            raise
+
+    def _receive_rest(self, fmt):
         dest = src = length = None
         if fmt & 0x80:
             dest = self.k.read_byte()
@@ -245,7 +542,7 @@ class Kwp2000:
         body_len = (length if length is not None else (fmt & 63)) - 1
         service = self.k.read_byte()
         body = self.k.read(body_len) if body_len > 0 else b""
-        self.k.read_byte()                              # checksum (not enforced, as KWHack)
+        self.k.read_byte()                              # checksum (not enforced)
         return Message(fmt, dest, src, length, service, body)
 
     def send_receive(self, service, body=b"", exclude_addresses=False,
@@ -293,7 +590,7 @@ BT_END = 0x06
 
 R6 = 0.002              # inter-byte delay
 BLOCK_LEAD = 0.025
-#: KWHack's KW1281 "fast timing" (live data): R6 at the 1 ms spec minimum
+#: The KW1281 "fast timing" (live data): R6 at the 1 ms spec minimum
 #: (SAE J2818 allows 1-50 ms) and no block lead-in -- the 25 ms lead is for
 #: one picky cluster (4D0919035AJ); engine ECUs do not need it.
 R6_FAST = 0.001
@@ -313,8 +610,8 @@ class Kw1281:
         #: R6_FAST formula (the VDO cluster's High speed answers at once: a
         #: genuine tool's whole exchange is faster than R6_FAST allows)
         self._r6_fixed = r6
-        #: trims the inter-byte and block lead-in delays (KWHack's
-        #: Kw1281FastTiming, always on for its live data)
+        #: trims the inter-byte and block lead-in delays
+        #: (always on for live data)
         self.fast = bool(fast)
 
     @property

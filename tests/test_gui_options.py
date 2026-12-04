@@ -319,3 +319,35 @@ def test_flasher_page_traces_with_its_own_file_and_limits(win, tmp_path):
     dlg.restore_page_defaults()
     assert not on.isChecked() and mb.value() == 25
     dlg.reject()
+
+
+def test_override_binary_detection_warns_only_when_ticked(win, monkeypatch):
+    """Options > Flasher > Override binary detection (expert use only): off by
+    default; the risk is shown when it is ticked (and ticking can be refused);
+    what is applied is what the write path reads."""
+    from ovtsuite.flash import detect_override
+    from ovtsuite.gui_options import OptionsDialog
+    box_type = QtWidgets.QMessageBox
+    asked = []
+    answer = [box_type.StandardButton.No]
+
+    def warn(parent, title, text, *a, **k):
+        asked.append((title, text))
+        return answer[0]
+    monkeypatch.setattr(box_type, "warning", staticmethod(warn))
+    assert detect_override.enabled() is False
+    dlg = OptionsDialog(win, opt.FLASHER)
+    chk = dlg.widgets[detect_override.KEY]
+    assert "expert use only" in chk.text().lower() and not chk.isChecked()
+    chk.click()                                        # ticked, then refused
+    assert not chk.isChecked() and len(asked) == 1
+    assert "brick" in asked[0][1].lower()
+    answer[0] = box_type.StandardButton.Yes
+    chk.click()
+    assert chk.isChecked() and len(asked) == 2
+    assert dlg.apply() and detect_override.enabled() is True
+    assert detect_override.active("EDC16") and not detect_override.active("ABS")
+    chk.click()                                        # unticking asks nothing
+    assert len(asked) == 2
+    assert dlg.apply() and detect_override.enabled() is False
+    dlg.reject()

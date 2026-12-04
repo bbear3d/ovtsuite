@@ -6,7 +6,7 @@
 """OVT Diag P3: TP 2.0 proper -- several channels on one CAN connection
 (canmux / link.Bus), the gateway's installation list, identification through
 data identifiers, and the parallel vehicle scan. The wire forms are the ones
-in Bear's own autoscan capture (Reference/Logs/VCDS-Autoscan.log)."""
+in Bear's own autoscan capture (private reference data)."""
 import os
 import sys
 import threading

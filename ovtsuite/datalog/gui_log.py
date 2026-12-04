@@ -4,11 +4,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Data logging dialog: live measuring-block browsing, cell selection,
-logging to the native (KWHack-layout) CSV, a live strip chart, and a log
+logging to the native CSV layout, a live strip chart, and a log
 viewer with VCDS export. The ECU side is :mod:`ovtsuite.flash.diag`.
 
-The session runs in one QThread (:class:`LogWorker`) that mirrors KWHack's
-``RunConnectedSession``: connect (EDC16: 10 89 + optional link-speed raise;
+The session runs in one QThread (:class:`LogWorker`) that runs one
+connected session: connect (EDC16: 10 89 + optional link-speed raise;
 EDC15: KW1281), then loop -- while browsing read one group and report its
 cells; while logging read the distinct groups of the selected cells, write
 one row, report the values; while paused send a keep-alive; on a K-line
@@ -27,6 +27,7 @@ from typing import Dict, List, Optional
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..flash import diag as _diag
+from ..flash import ftdi as _ftdi
 from ..flash import j2534 as _j2534
 from ..flash import keepawake as _keepawake
 try:
@@ -191,7 +192,7 @@ def kline_over_j2534(dev, ecu, fast_init, log):
     """The K-line link for ``ecu`` on an opened J2534 device.
 
     EDC15 speaks KW1281, which acknowledges every byte with its complement:
-    it needs the byte-stream link (KWHack's PassThruKLineInterface port),
+    it needs the byte-stream link (the PassThru K-line interface),
     woken by the device's own 5-baud init -- never fast init, which an EDC15
     must not be sent. Everything else on K-line is KWP2000, whose frames the
     message link carries."""
@@ -323,7 +324,7 @@ class LogWorker(QtCore.QThread):
         self._fast_build = None         # EDC15-fast: the fasthook.HookBuild the binary carries
         self._fast_part = ""            # EDC15-fast: part number the open binary is for
         self._channels: List[_lf.Channel] = []
-        self._writer: Optional[_lf.KwhackWriter] = None
+        self._writer: Optional[_lf.NativeWriter] = None
         self._fh = None
         self._logging = False
         self._paused = False
@@ -380,7 +381,7 @@ class LogWorker(QtCore.QThread):
         with self._lock:
             self._channels = list(channels)
             self._fh = open(path, "w", encoding="utf-8", newline="")
-            self._writer = _lf.KwhackWriter(self._fh, self._channels)
+            self._writer = _lf.NativeWriter(self._fh, self._channels)
             self._logging = True
             self._paused = False
             self.rows = 0
@@ -735,7 +736,7 @@ class LogWorker(QtCore.QThread):
                                                     self.status.emit, self._ecu)
             else:
                 sess = _diag.DiagSession(link, self._ecu, self.status.emit)
-                sess.fast_kw1281 = True   # KW1281 fast timing, as KWHack's live data uses
+                sess.fast_kw1281 = True   # KW1281 fast timing, as live data uses
             try:
                 sess.connect(speed, cap, is_stop=lambda: self._stop)
             except Exception as ex:
@@ -1199,7 +1200,7 @@ class ConnectionBar(QtWidgets.QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         self.transport_box = QtWidgets.QComboBox()
         self.transport_box.addItem("K-line", "kline")
-        self.transport_box.addItem("CAN", "can")
+        self.transport_box.addItem("CAN-Bus", "can")
         self.transport_box.currentIndexChanged.connect(self._transport_changed)
         h.addWidget(self.transport_box)
         self.port_lbl = QtWidgets.QLabel("Port:")
@@ -1403,9 +1404,9 @@ class ConnectionBar(QtWidgets.QWidget):
         self.port_box.blockSignals(True)
         self.port_box.clear()
         if self.transport_kind() == "can":
-            devs, empty = _can_devices(), "(no J2534 device or OpenPort found)"
+            devs, empty = _can_devices(), "(no CAN interface found)"
         else:
-            devs, empty = kline_devices(), "(no serial ports or J2534 devices found)"
+            devs, empty = kline_devices(), "(no serial ports or interfaces found)"
         if not devs:
             hint = no_device_hint()
             self.port_box.addItem(empty[:-1] + " -- OpenPort: %s)" % hint if hint else empty, None)
@@ -1449,8 +1450,8 @@ class ConnectionBar(QtWidgets.QWidget):
     def cap_high(self):
         p = self.port()
         if self.transport_kind() != "kline" or not isinstance(p, str):
-            return False                             # ch34x quirk only applies to a serial cable
-        return bool(p) and _diag.cable_is_ch34x(p)
+            return False                             # these quirks apply to a serial cable
+        return bool(p) and (_diag.cable_is_ch34x(p) or _ftdi.is_hex_usb(p))
 
     def set_enabled_all(self, on):
         for w in (self.port_box, self.ecu_box, self.speed_box, self.transport_box,
@@ -2486,8 +2487,8 @@ class ConnPane(QtWidgets.QWidget):
         port = self.conn.port()
         can = self.conn.is_can()
         if port is None:
-            why = ("Select a J2534 device for %s." if can else
-                   "Select a K-line cable or J2534 device for %s.") % self.title()
+            why = ("Select a CAN interface for %s." if can else
+                   "Select a K-line cable or CAN interface for %s.") % self.title()
             if quiet:
                 self._say(why)
             else:
@@ -4277,7 +4278,7 @@ class DataLogDialog(QtWidgets.QDialog):
         from . import gui_export as _ge
         base = os.path.splitext(os.path.basename(log.path or "log"))[0]
         raw = None
-        if log.layout == "kwhack" and log.path and os.path.isfile(log.path):
+        if log.layout == "native" and log.path and os.path.isfile(log.path):
             try:
                 with open(log.path, "rb") as fh:
                     raw = fh.read()             # the OVT-Suite layout is then a plain copy
@@ -4404,8 +4405,8 @@ class EcuCodesDialog(QtWidgets.QDialog):
         can = self.conn.is_can()
         if not port:
             QtWidgets.QMessageBox.warning(
-                self, "Fault codes", "Select a J2534 device." if can else
-                "Select a K-line cable or J2534 device.")
+                self, "Fault codes", "Select a CAN interface." if can else
+                "Select a K-line cable or CAN interface.")
             return
         if self.conn.ecu() == "ZF6HP-UDS":
             # DiagSession speaks KWP2000/KW1281 only; the 6HP28 is UDS.

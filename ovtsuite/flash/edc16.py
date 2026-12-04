@@ -5,15 +5,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """EDC16 flash access over K-line or CAN/TP 2.0 (direct KWP2000 programming).
 
-Ported from KWHack ``EDC16/Edc16FlashVM.cs`` and ``docs/EDC16-Write-Protocol-Map.md``
-(both bench-validated on a 038997016T / EDC16U31). :class:`Edc16Flash` holds the
+Bench-validated on a 038997016T / EDC16U31. :class:`Edc16Flash` holds the
 protocol primitives and the sessions; it reads and writes the 512 KB calibration
 on its own (``read_flash`` / ``write_flash``). The other blocks -- program, MPC,
 boot -- and the block-selected read are in :mod:`.edc16_read` and
 :mod:`.edc16_write`, over the block table in :mod:`.edc16_blocks`. Security
 access is ADDRESSED; the transfer phase is ADDRESS-LESS.
 
-Speeds map to KWHack's: Low 38400 (0x50), Medium 124800 (0x87), High 244898 (0xA7).
+Speeds: Low 38400 (0x50), Medium 124800 (0x87), High 244898 (0xA7).
 All progress/stop hooks are optional and safe to omit.
 """
 import re
@@ -38,7 +37,7 @@ CAN_DEST = 0x01
 # it back as it was: our sends follow the shared max(ECU's A1 T3, our A0 T3
 # 5 ms) clamp, we advertise 5 ms, and a read stays on its first channel.
 #
-# Write. The J2534 trace of a CAN write (Reference/Logs/J2534EDC16CANWriteSLOW.txt,
+# Write. The J2534 trace of a CAN write (private reference data,
 # Scanmatik, 2026-10-25): after the programming-session re-setup the ECU's A1
 # is ``A1 0F 8A FF 0A FF`` -- block size 15, T3 0x0A = 1.0 ms -- yet we sent at
 # ~6.1 ms a frame (5 ms clamp + the ~0.6 ms write call), 37 frames per 253-byte
@@ -47,11 +46,12 @@ CAN_DEST = 0x01
 #
 #   "ecu"        the ECU's advertised T3, waited after each write
 #                returns: ~1.6 ms a frame, ~82 s for block 7. The only EDC16
-#                evidence there is (the ECU's own A1). ODIS on a VAG module that
-#                declares the same ``A1 0F 8A FF 0A FF`` (Reference/Logs/
-#                ODISHVACflash.log, Climatronic) sends at 1.48 ms median, 1.32 ms
-#                at the 1st percentile -- never below the 1 ms -- so this level
-#                matches what the OEM tool does.
+#                evidence there is (the ECU's own A1). A widely-used diagnostic
+#                tool on a VAG module that declares the same
+#                ``A1 0F 8A FF 0A FF`` (private reference data,
+#                Climatronic) sends at 1.48 ms median, 1.32 ms at the 1st
+#                percentile -- never below the 1 ms -- so this level matches
+#                what the diagnostic tool does.
 #   "fast"       the same 1.0 ms measured from the START of each write, so the
 #                device call is inside the gap: ~1.0-1.1 ms a frame, ~64 s. On
 #                average not below the ECU's T3; single gaps on the wire can be,
@@ -92,15 +92,15 @@ EDC16_TP20_LEVELS = {
 
 # Read. The ECU streams an upload to us at the slower of its own T3 and the one
 # we advertise, plus ~1 ms: on the default-session channel (``A1 .. 4A`` = 10 ms,
-# we advertise 5 ms) its frames come 9-11 ms apart (CANReadCodesFailEDC16.txt,
-# the 5A 9B identification; the write trace's first channel); on the
-# programming channel (``A1 .. 0A`` = 1 ms) 6 ms apart, i.e. our 5 ms + 1. So a
-# read is ECU-paced at ~10.5 ms a frame: 37 frames per 254-byte packet, ~0.4 s,
-# ~14 min for the 512 KB calibration (the ~630 B/s seen before). Two changes:
-#   * a read advertises T3 1.0 ms -- the value ODIS advertises in its own
-#     programming channel (``A0 0F 8A FF 0A FF`` in ODISHVACflash.log); 0.1 ms
-#     once made the Climatronic flow-control us, 1 ms did not. Writes keep the
-#     5 ms A0 the trace was made with.
+# we advertise 5 ms) its frames come 9-11 ms apart (the 5A 9B identification;
+# the write trace's first channel); on the programming channel (``A1 .. 0A`` =
+# 1 ms) 6 ms apart, i.e. our 5 ms + 1. So a read is ECU-paced at ~10.5 ms a
+# frame: 37 frames per 254-byte packet, ~0.4 s, ~14 min for the 512 KB
+# calibration (the ~630 B/s seen before). Two changes:
+#   * a read advertises T3 1.0 ms -- a value a widely-used vendor tool is
+#     known to advertise on its own programming channel; 0.1 ms once made the
+#     Climatronic flow-control us, 1 ms did not. Writes keep the 5 ms A0 that
+#     was verified against.
 #   * EDC16_CAN_READ_REOPEN: once in the read session (10 86) the channel is set
 #     up again, as the write does after 10 85 (where the ECU then declares 1 ms),
 #     and security repeated. If the ECU declares 1 ms there too the read should
@@ -110,6 +110,18 @@ EDC16_TP20_LEVELS = {
 EDC16_TP20_READ_T3_MS = 1.0
 EDC16_CAN_READ_REOPEN = True
 
+# A widely-used vendor tool proactively sends its own TP 2.0 channel test
+# (740#A3) roughly every 550-600ms, continuously, for the whole session --
+# not only reacting to the ECU's own A3, which is all this module's
+# Tp20Channel did before (see Tp20Params.tester_keepalive_ms). Matching that
+# cadence resolves a pure-silence stall that a sustained session otherwise
+# hits within 1-7s, and was verified to hold a connection open end to end
+# through a full read and write session with no such stall.
+# Independent of EDC16_TP20_FAST_TIMING (a pacing *speed* switch; this is a
+# correctness behaviour, not a speed trade) and applied to both read and
+# write, since nothing about it is read- or write-specific.
+EDC16_TESTER_KEEPALIVE_MS = 550.0
+
 #: worker ops that write to the ECU (they keep the 5 ms A0)
 _WRITE_OPS = ("write", "write_program")
 
@@ -117,10 +129,14 @@ _WRITE_OPS = ("write", "write_program")
 def edc16_tp20_params(op=None) -> dict:
     """Tp20Params overrides for an EDC16 TP 2.0 link opened for ``op`` (a
     flasher op name; None = a write): the EDC16_TP20_LEVEL fields, plus the
-    read A0 T3 for a non-writing op -- or {} for the shared defaults."""
+    read A0 T3 for a non-writing op, plus the tester keepalive -- or just the
+    keepalive, for the shared defaults (EDC16_TP20_FAST_TIMING off)."""
+    out = {}
+    if EDC16_TESTER_KEEPALIVE_MS:
+        out["tester_keepalive_ms"] = EDC16_TESTER_KEEPALIVE_MS
     if not EDC16_TP20_FAST_TIMING:
-        return {}
-    out = dict(EDC16_TP20_LEVELS[EDC16_TP20_LEVEL])
+        return out
+    out.update(EDC16_TP20_LEVELS[EDC16_TP20_LEVEL])
     if op is not None and op not in _WRITE_OPS and EDC16_TP20_READ_T3_MS:
         out["t3_ms"] = EDC16_TP20_READ_T3_MS
     return out
@@ -200,6 +216,15 @@ _MAX_BAD_PACKETS = 32
 _PACKET_BODY_TIMEOUT = 1.5
 _PACKET_RETRIES = 5          # tries at one packet before the read gives up
 _RESUME_ALIGN = 0x10         # a re-request starts on a 16-byte boundary
+# How many times one _upload() call reconnects (reopen_for_read) and resumes
+# after the transport itself dies mid-read (a plain KLineError that is not a
+# PacketCorrupt/RangeRefused -- e.g. the HEX-USB+CAN cable's own documented
+# silent stall, or "TP2.0: ECU disconnected"), before giving up on this range
+# the way an unrecoverable PacketCorrupt already does. See docs/HEX_USB_CAN_STATUS.md,
+# "the pure-silence stall" -- this exists because that stall's root cause is
+# still unknown, so a lost connection mid-read is treated as a recoverable
+# event rather than aborting the whole read.
+_MAX_RECONNECTS = 5
 _DEFAULT_ERASE_SIG = bytes([0x0C, 0x5E, 0xCF, 0xCF, 0x65, 0x0B])
 
 
@@ -453,10 +478,10 @@ class Edc16Flash:
         * 1A 9C, bytes 6-11 after 5A 9C: what every ECU written so far takes
           (00 01 02 03 04 05 on the 038997016Q / R);
         * 1A 9B, the identification's (:func:`erase_sig_from_ident_9b`): what
-          MPPS sends to an ECU whose 9C has zeros there
-          (Reference/Logs/SpecialEraseRejected.txt: a zero signature -> 7F 31
-          33 securityAccessDenied; MPPSspecialerasefailuresuccess.log: the 9B
-          bytes -> 71 C4, the erase runs);
+          a common third-party flasher sends to an ECU whose 9C has zeros
+          there (private reference data: a zero signature -> 7F 31 33
+          securityAccessDenied; a working signature's 9B bytes -> 71 C4, the
+          erase runs);
         * the built-in default, when neither can be read.
 
         The first one that is not all zeros is used; the rest are kept for a
@@ -820,6 +845,9 @@ class Edc16Flash:
             self.log("Requesting security access (read)...")
             self._lvl3_auth()
         self._establish_session(0x86, speed, allow_fast, _prepare, is_stop)
+        # remembered so a mid-read reconnect (_reconnect_for_read) can redo
+        # exactly this same open, not just the very first one
+        self._read_speed, self._read_allow_fast = speed, allow_fast
         if reopen:
             self.reopen_for_read(_prepare, speed, allow_fast, is_stop)
 
@@ -830,7 +858,8 @@ class Edc16Flash:
         and 10 85, ready for RequestDownload.
 
         Over TP 2.0, entering 10 85 resets the ECU's transport and security, so
-        the channel is set up again and security repeated (as MPPS does). Over
+        the channel is set up again and security repeated (as other flashers
+        do). Over
         K-line the session comes through a slow init, primed with a fast init
         where ``fast_init_prime`` says so (True / False / None = try slow first;
         see :meth:`_open_kline_write_session`), then the transfer timing is
@@ -966,13 +995,13 @@ class Edc16Flash:
     def read_flash(self, on_percent=None, on_stage=None, is_stop=None,
                    speed="Medium", allow_fast=True, upload_chunk=None):
         """Read the 512 KB cal region; returns a full 2 MB image (0xFF pad +
-        cal @0x180000), matching MPPS.
+        cal @0x180000), matching other flashers' layout.
 
         ``upload_chunk`` (bytes) reads the region as a sequence of separate
         requestUpload transfers of that size -- required over CAN/TP 2.0, where
         this ECU refuses a single 512 KB upload (it drops the session after
-        ~29 KB); MPPS reads it as 8 x 64 KB uploads by address.  K-line uses a
-        single upload (``None``)."""
+        ~29 KB); other flashers read it as 8 x 64 KB uploads by address.
+        K-line uses a single upload (``None``)."""
         if on_stage:
             on_stage("Connecting...")
         self.open_read_session(speed, allow_fast, is_stop)
@@ -995,7 +1024,7 @@ class Edc16Flash:
                 if on_percent:
                     on_percent(min(100, (base + n) * 100 // CAL_SIZE))
             region, bad = self._upload(addr, size, is_stop, _pct)
-            if upload_chunk or bad:             # per-chunk transferExit, like MPPS
+            if upload_chunk or bad:             # per-chunk transferExit, as other flashers do
                 try:
                     self._request_transfer_exit()
                 except KLineError as ex:
@@ -1059,6 +1088,62 @@ class Edc16Flash:
                  % (after, before))
         return True
 
+    def _reconnect_for_read(self, is_stop=None):
+        """Redo the TP 2.0 channel + security + session 0x86 entry after the
+        transport has died mid-upload -- called from :meth:`_upload`'s own
+        reconnect-and-resume handling, not on a cold connection.
+        ``open_read_session`` must have run first (it sets
+        :attr:`_read_speed`/:attr:`_read_allow_fast`); it always has by the
+        time ``_upload`` can be running at all.
+
+        Deliberately not :meth:`reopen_for_read` itself: that method's own
+        first check is :func:`can_read_reopen` -- a feature flag for the
+        *faster-T3-timing* optimization, orthogonal to whether a dead
+        transport should be reconnected at all. Calling it here would make
+        disaster recovery silently do nothing whenever that optimization
+        happens to be off, same shape of bug as the K-line ``is_tp20``
+        check right above this method's only caller."""
+        reset = getattr(self.k, "reset_channel", None)
+        if is_stop and is_stop():
+            raise StopRequested("read stopped")
+        # A HEX-USB+CAN first gets a full cable reset: its return path can die
+        # in a way only a device reset clears (hexcan.HexCanChannel.reset_cable)
+        cable = getattr(getattr(getattr(self.k, "tp", None), "can", None), "reset_cable", None)
+        if callable(cable):
+            cable()
+        if reset is not None:
+            reset()
+        self.log("Reconnecting (security access, read session)...")
+        self._lvl3_auth()
+        self._enter_session(0x86, self._read_speed, False)
+
+    def _reconnect_and_resume(self, addr, size, got, is_stop=None):
+        """After the transport died with ``got`` bytes of ``[addr, addr+size)``
+        already in hand (``got`` may be 0, for a request that never got off
+        the ground at all), reconnect and ask the ECU to resume from byte
+        ``got`` on. Retries the *reconnect* itself too, up to
+        :data:`_MAX_RECONNECTS` times total -- a HEX-USB+CAN stall can just
+        as easily hit the reconnect's own channel-reopen as it hit the
+        original send, so one failed attempt here must not abort the read
+        immediately the way an uncaught exception otherwise would. Returns
+        the new ``lead`` (bytes to drop from the resumed stream, as
+        :meth:`_resume_upload` already defines it)."""
+        last = None
+        for attempt in range(1, _MAX_RECONNECTS + 1):
+            try:
+                self._reconnect_for_read(is_stop)
+                return self._resume_upload(addr, size, got)
+            except StopRequested:
+                raise
+            except KLineError as ex:
+                last = ex
+                self.log("Reconnect attempt %d/%d failed (%s)%s"
+                         % (attempt, _MAX_RECONNECTS, ex,
+                            "; retrying." if attempt < _MAX_RECONNECTS else "."))
+        raise KLineError(
+            "EDC16 read: lost the transport at 0x%06X and could not reconnect "
+            "after %d tries: %s" % (addr + got, _MAX_RECONNECTS, last))
+
     def _upload(self, addr, size, is_stop=None, on_count=None):
         """requestUpload ``[addr, addr+size)`` and stream it. Returns
         ``(data, bad)``: ``data`` is exactly ``size`` bytes, ``bad`` the
@@ -1070,12 +1155,40 @@ class Edc16Flash:
         told from the line (a packet can be mangled, lost, or never sent), so
         the next address is never assumed: after a bad packet the upload is
         requested afresh from the first byte still missing. ``data`` therefore
-        only ever grows by a packet that arrived whole, at its own address."""
-        self._request_upload(addr, size)
+        only ever grows by a packet that arrived whole, at its own address.
+
+        A plain :class:`KLineError` -- the transport itself dying, not a
+        damaged packet or an explicit ECU refusal (:class:`RangeRefused`) --
+        is also recoverable here, the same way: reconnect and resume from
+        the first byte still missing (:meth:`_reconnect_and_resume`). This
+        exists for the HEX-USB+CAN cable's own documented pure-silence
+        stall -- its root cause inside the cable's own firmware is still
+        unknown, so this treats a lost connection as a recoverable event
+        rather than failing the whole read over one stall. TP 2.0-only:
+        :meth:`_reconnect_for_read`'s channel reset is a no-op over K-line
+        (``is_tp20`` False), so there
+        a plain ``KLineError`` is left to fail the read exactly as before,
+        rather than retry a connection nothing had actually fixed."""
+        can_reconnect = getattr(self.k, "is_tp20", False)
+        lead = 0                                # bytes to drop from a resumed stream
+        try:
+            self._request_upload(addr, size)
+        except (RangeRefused, KLineTimeout):
+            # a RangeRefused is the ECU explicitly saying no (not a dead
+            # transport); a bare KLineTimeout is nothing at all coming back
+            # within a normal wait -- both existing, deliberate "fail the
+            # read, don't guess" outcomes, left exactly as they were. The
+            # HEX-USB+CAN stall this is for raises HexCanError or a plain
+            # KLineError (the TP 2.0 disconnect message), never this.
+            raise
+        except KLineError as ex:
+            if not can_reconnect:
+                raise
+            self.log("Transport error requesting 0x%06X (%s); reconnecting." % (addr, ex))
+            lead = self._reconnect_and_resume(addr, size, 0, is_stop)
         data = bytearray()
         bad = []
         done = [False]
-        lead = 0                                # bytes to drop from a resumed stream
         failures = resyncs = 0
         while not done[0] and len(data) < size:
             if is_stop and is_stop():
@@ -1095,6 +1208,17 @@ class Edc16Flash:
                         % (at, failures))
                 done[0] = False
                 lead = self._resume_upload(addr, size, len(data))
+                continue
+            except (RangeRefused, KLineTimeout):
+                raise
+            except KLineError as ex:
+                if not can_reconnect:
+                    raise
+                at = addr + len(data)
+                self.log("Transport error at 0x%06X (%s); reconnecting and resuming."
+                         % (at, ex))
+                done[0] = False
+                lead = self._reconnect_and_resume(addr, size, len(data), is_stop)
                 continue
             if lead:
                 cut = min(lead, len(packet))
@@ -1390,7 +1514,7 @@ class Edc16Flash:
         #
         # 7F 33 22 (conditionsNotCorrect) is NOT "in progress": an ECU whose
         # block it refuses -- a stale content digest, wrong checksums
-        # (Reference/Logs/EDC16Checksumfailwritefail.txt) -- answers it on every
+        # (private reference data) -- answers it on every
         # poll, and polling on for the full minute, then the next block's for
         # another, was the "hang". Only an unbroken run of 22s for
         # VERIFY_REFUSED_AFTER_S is a refusal -- long enough for an ECU that answers 22

@@ -19,12 +19,13 @@ What this module adds on top of :mod:`ovtsuite.sgo`:
      but the HVAC's sections live at 0xFA0000/0xFC0000+, so they'd be dropped.
      Here the flash sections are assembled into a flat image based at the
      firmware's own base, and exposed 0-based (image offset = flash - base),
-     matching how the .bin dumps and the disassembly are addressed.
+     matching how the .bin dumps are addressed.
 
   2. The embedded flash LOADER. The HVAC .sgo carries the F2MC flash driver as
      a small section declared at the SAME address as the full section that
-     follows it (verified from ODISHVACflash.log for 4F0910043B: the loader is
-     flashed first, then section 1 erases over it). That overlap is why the
+     follows it (verified from a captured flash, private reference data, for
+     4F0910043B: the loader is flashed first, then section 1 erases over it).
+     That overlap is why the
      loader is kept OUT of the editable flat image but emitted FIRST, verbatim,
      in the flashable block list.
 
@@ -275,7 +276,8 @@ class HvacImage:
     # ---- outputs ------------------------------------------------------------
     def to_blocks(self, fix_checksum: bool = True):
         """Ordered flashable ``[(addr, data)]``: loader first (verbatim), then
-        each flash section from the current image -- the captured ODIS order."""
+        each flash section from the current image -- the captured
+        diagnostic-tool order."""
         if fix_checksum:
             self._fix_checksum()
         blocks = []

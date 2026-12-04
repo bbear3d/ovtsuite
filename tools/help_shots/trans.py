@@ -188,7 +188,7 @@ def zf6hp_state_tables(ctx):
     return w
 
 
-@shot("zf6hp-flash-tp20", ZF6, size=(720, 330),
+@shot("zf6hp-flash-tp20", ZF6, size=(920, 330),
       what="ZF6HP with a 6HP19 file open (TP 2.0), Advanced open: Transport")
 def zf6hp_flash_tp20(ctx):
     w = ctx.main_window(ctx.ref("zf6hp28_tdi"))     # despite the key, a 6HP19
@@ -198,7 +198,7 @@ def zf6hp_flash_tp20(ctx):
     return dlg
 
 
-@shot("zf6hp-flash-uds", ZF6, size=(720, 320),
+@shot("zf6hp-flash-uds", ZF6, size=(920, 320),
       what="ZF6HP with a 6HP28 file open (UDS): Calibration only")
 def zf6hp_flash_uds(ctx):
     from ovtsuite.flash.standalone import StandaloneFlashHost
@@ -247,7 +247,7 @@ def aisin_limited(ctx):
     return ctx.keep(boxes[-1])
 
 
-@shot("aisin-flash", AIS, size=(720, 250),
+@shot("aisin-flash", AIS, size=(920, 250),
       what="The flasher set to Aisin TRx")
 def aisin_flash(ctx):
     w = ctx.main_window(ctx.ref("aisin09d"))

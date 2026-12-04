@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """K-line serial transport: pyserial port + KWP2000 5-baud slow init.
 
-Ports KWHack's ``IInterface`` + ``KwpCommon`` behaviour to pyserial (which gives
+The K-line interface over pyserial (which gives
 the same primitives -- arbitrary baud, break-line control for the 5-baud
 bit-bang, per-read timeout, batched read/write -- on Windows, Linux and macOS).
 FTDI cables can also be driven directly (``FTDI:<serial>`` / ``FTDIIDX:<n>`` /
@@ -71,7 +71,7 @@ def _wait_init(link, seconds: float) -> None:
 
 
 def adjust_parity(b: int, even_parity: bool) -> int:
-    """KWHack Utils.AdjustParity: set bit7 so the byte carries the requested
+    """Set bit7 so the byte carries the requested
     parity across bits 0..6 (odd parity when even_parity is False)."""
     parity = not even_parity
     for i in range(7):
@@ -91,21 +91,57 @@ _TWUP_S = 0.050                    # ISO 14230 Twup: StartCommunication's first 
                                    # must fall 50 ms after the low pulse STARTS
 
 
+def parse_start_reply(buf: bytes, idx: int):
+    """The header of a StartCommunication positive response whose service byte
+    ``0xC1`` is at ``buf[idx]``: ``(format, target, source)`` for the addressed
+    form (``83 F1 10 C1 EF 8F``: the tester is the target, the *source is the
+    module's own physical address*), ``(format, None, None)`` for the form with
+    no address bytes, or None when the bytes before ``0xC1`` are not a header
+    (a clipped burst). Read only; nothing here depends on it."""
+    buf = bytes(buf)
+    if idx >= 3 and buf[idx - 3] & 0x80 and buf[idx - 2] == 0xF1:
+        return (buf[idx - 3], buf[idx - 2], buf[idx - 1])
+    if idx >= 1 and buf[idx - 1] & 0xC0 == 0 and (buf[idx - 1] & 0x3F) in (0, 3):
+        return (buf[idx - 1], None, None)
+    return None
+
+
 class KLine:
     """A K-line connection over a serial port. Not thread-safe; drive it from one
     worker thread."""
 
+    last_keybytes = None            # see __init__
+    last_start_reply = None
+
     def __init__(self, port: str, baud: int = 10400, timeout: float = 8.0, on_trace=None,
-                 prefer_fast_init: bool = False):
+                 prefer_fast_init: bool = False, log=None):
+        self._log = log                             # status lines, if the caller shows any
+        #: serial of a HEX-USB+CAN whose mode this link looks after (None: other cable)
+        self._hexcan = None
         self._timeout = timeout
         self._trace = on_trace                      # optional (dir, bytes) debug hook
         self.prefer_fast_init = prefer_fast_init     # try ISO14230 fast init before 5-baud
         self.direct = False                         # FTDI chip driven directly
         if ftdi.is_ftdi_name(port):
             try:
+                from . import hexcan_kline          # a HEX-USB+CAN: dumb mode first
+            except ImportError:
+                hexcan_kline = None
+            if hexcan_kline is not None:
+                serial_no = hexcan_kline.serial_of_port(port)
+                if serial_no is not None:
+                    hexcan_kline.enter_dumb(port, serial_no, log)
+                    self._hexcan = serial_no
+                elif hexcan_kline.hex_without_serial(port):
+                    try:
+                        hexcan_kline.require_dumb_by_hand(port, log)
+                    except ftdi.FtdiError as ex:
+                        raise KLineError(str(ex))
+            try:
                 self.port = ftdi.open_port(port, baudrate=baud, timeout=timeout,
                                            write_timeout=timeout)
             except ftdi.FtdiError as ex:
+                self._restore_cable_mode()
                 raise KLineError(str(ex))
             self.direct = True
         else:
@@ -125,6 +161,13 @@ class KLine:
         self.last_sync = -1
         #: how the last successful wake_up got in: "fast" or "slow" (None before)
         self.last_init = None
+        #: the two raw key bytes (``kb1, kb2``, parity bit included) the last
+        #: init returned, or None; and, after a fast init, the header of the
+        #: StartCommunication reply as ``(format, target, source)`` -- the
+        #: source is the module's physical address. Additive: nothing in the
+        #: flash or logger paths reads them.
+        self.last_keybytes = None
+        self.last_start_reply = None
         #: the controller a fast init's StartCommunication is addressed to
         #: (0x10 = EDC16)
         self.fast_target = 0x10
@@ -141,6 +184,13 @@ class KLine:
             self.port.close()
         except Exception:
             pass
+        self._restore_cable_mode()
+
+    def _restore_cable_mode(self):
+        serial_no, self._hexcan = self._hexcan, None
+        if serial_no is not None:
+            from . import hexcan_kline
+            hexcan_kline.leave_dumb(serial_no, self._log)
 
     def cancel(self):
         """Unblock a read or write in progress on another thread -- the last
@@ -279,7 +329,7 @@ class KLine:
                 tries: int = 3) -> int:
         """KWP2000 init; returns the protocol version. Tries ISO 14230 fast init
         first when requested (later CAN-init-only ECUs need it), then falls back
-        to the 5-baud slow init, retrying a few times like KWHack."""
+        to the 5-baud slow init, retrying a few times."""
         if self.prefer_fast_init:
             for attempt in range(1, _FAST_INIT_TRIES + 1):
                 check_init_stop(self)
@@ -358,8 +408,9 @@ class KLine:
             t0 = self._tinit_low_pulse()            # 25 ms low; t0 = pulse start
             while time.perf_counter() - t0 < _TWUP_S:   # StartComm first bit at Twup
                 pass
-            # StartCommunication targets the KWP controller 0x10 (like MPPS's
-            # 81 10 F1 81), not the 5-baud init address -- 0x01 gets no reply.
+            # StartCommunication targets the KWP controller 0x10 (as other
+            # flashers' 81 10 F1 81 does), not the 5-baud init address --
+            # 0x01 gets no reply.
             self.clear_rx()                          # last purge just before the frame
             req = bytes([0x81, self.fast_target if target is None else target, 0xF1, 0x81])
             req = req + bytes([sum(req) & 0xFF])
@@ -376,10 +427,23 @@ class KLine:
                                  % (buf.hex() or "(silent)"))
             kw_lsb, kw_msb = buf[idx + 1], buf[idx + 2]
             version = ((kw_msb & 0x7F) << 7) + (kw_lsb & 0x7F)
+            self.last_keybytes = bytes((kw_lsb, kw_msb))
+            self.last_start_reply = parse_start_reply(buf, idx)
             self.last_sync = 0x55
             return version if version >= 2000 else 0x2000
         finally:
             self.read_timeout = 8.0
+
+    def fast_init(self, target=None) -> int:
+        """One ISO 14230 fast-init attempt whose StartCommunication is addressed
+        to ``target`` (default :attr:`fast_target`), with no 5-baud fallback;
+        returns the keyword, raises :class:`KLineError` when nothing answers. For
+        a caller that does not know the module's header yet and tries the
+        likely ones (:meth:`wake_up` retries one target and then falls back).
+        Additive: no existing caller uses it."""
+        version = self._fast_init(0x01, target)
+        self.last_init = "fast"
+        return version
 
     def _wake_up_once(self, address: int, even_parity: bool) -> int:
         self.read_timeout = 2.0
@@ -428,6 +492,8 @@ class KLine:
                 raise KLineError("Unexpected sync byte 0x%02X (keywords 0x%02X 0x%02X)"
                                  % (self.last_sync, kw_lsb, kw_msb))
             version = ((kw_msb & 0x7F) << 7) + (kw_lsb & 0x7F)
+            self.last_keybytes = bytes((kw_lsb, kw_msb))
+            self.last_start_reply = None
             time.sleep(0.025)
             self.write_byte((~kw_msb) & 0xFF)       # complement of keyword msb
             if version >= 2000:

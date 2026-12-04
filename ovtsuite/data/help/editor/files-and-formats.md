@@ -69,7 +69,7 @@ image. Then:
 | `.dim` | A Dimsport dump: external flash, internal flash (MPC), EEPROM. | A set with all three; the `.dim` itself is kept byte for byte (Export rebuilds it). |
 | `.sgo` | A factory flash file (SGML Object File). | A set holding its sections decoded into one image; the `.sgo` itself is kept byte for byte (Export re-encodes only the sections you changed). |
 | `.frf` | A newer factory flash file (UDS gearboxes such as the 6HP28, and the 8HP). | A set holding the image assembled from its blocks (a note in the status bar says what was assembled); the `.frf` itself is kept. |
-| `.edc15bak` | A KWHack EDC15 backup: flash and EEPROM together. | A set with flash and EEPROM. Import only: the format is never written. |
+| `.edc15bak` | An EDC15 backup: flash and EEPROM together. | A set with flash and EEPROM. Import only: the format is never written. |
 | `.ols` | A WinOLS project: a binary and its map definitions (OLS 4 and 5). | A set holding the binary (split into flash and MPC for an EDC16), with WinOLS's maps as its definition and the vehicle details as the project information. |
 | `.olsx` | A WinOLS export ("encrypted OLS file"). Only an export made without a password or an EVC customer number can be read; one made with either is refused with a message saying so. | The same as the `.ols` inside it. |
 | `.xdf`, `.a2l`, `.kp`, `.dam` | A definition (TunerPro, ASAP2, WinOLS map pack, DAMOS): parameters, but no binary. | The definition of a binary's set: picked together with one binary, it attaches to that binary; alone, it attaches to the binary of the tab in front, or (into a new project) asks which binary. |

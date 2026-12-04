@@ -92,7 +92,7 @@ REF_BINARIES = {
     # (99.5 % on all U85B6 files), generate_kb_definition.py
     "u1_379u85b6": "u1_379u85b6_ref.bin",
     "p216_5kt1": "p216_5kt1_ref.bin",       # V10 TDI 070906016D 367461
-    "p213_r5tdi": "p213_r5tdi_ref.bin",     # R5 TDI 070906016N (VW-T5.ols image)
+    "p213_r5tdi": "p213_r5tdi_ref.bin",     # R5 TDI 070906016N (from a WinOLS project image)
     # P447HAXE: since 2026-10-13 from the Bosch A2L C447HAXE_00 (address-exact
     # on all 39 HAXE files), tools/generate_kb_definition.py
     "p447_haxe": "p447_haxe_ref.bin",

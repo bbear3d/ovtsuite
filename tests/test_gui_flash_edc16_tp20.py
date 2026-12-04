@@ -68,8 +68,10 @@ def test_edc16_bridge_link_params(app, monkeypatch, fast):
     monkeypatch.setattr(E, "EDC16_TP20_LEVEL", "ecu")
     dev = _Bridge()
     _link(monkeypatch, "EDC16", dev)
-    assert dev.got == ({"block_size": 0x0F, "pace_ecu": True} if fast
-                       else {"block_size": 0x0F})
+    # tester_keepalive_ms is independent of EDC16_TP20_FAST_TIMING -- see its
+    # own comment -- so it's there either way.
+    assert dev.got == ({"block_size": 0x0F, "pace_ecu": True, "tester_keepalive_ms": 550.0} if fast
+                       else {"block_size": 0x0F, "tester_keepalive_ms": 550.0})
 
 
 def test_edc16_read_link_advertises_1ms(app, monkeypatch):
@@ -77,7 +79,8 @@ def test_edc16_read_link_advertises_1ms(app, monkeypatch):
     monkeypatch.setattr(E, "EDC16_TP20_LEVEL", "ecu")
     dev = _Bridge()
     _link(monkeypatch, "EDC16", dev, op="read")
-    assert dev.got == {"block_size": 0x0F, "pace_ecu": True, "t3_ms": 1.0}
+    assert dev.got == {"block_size": 0x0F, "pace_ecu": True, "t3_ms": 1.0,
+                       "tester_keepalive_ms": 550.0}
 
 
 def test_edc16_level_reaches_the_link(app, monkeypatch):
@@ -86,7 +89,7 @@ def test_edc16_level_reaches_the_link(app, monkeypatch):
     dev = _Bridge()
     _link(monkeypatch, "EDC16", dev)
     assert dev.got == {"block_size": 0x0F, "pace_ecu": True, "pace_from_start": True,
-                       "backoff_on_flow": True}
+                       "backoff_on_flow": True, "tester_keepalive_ms": 550.0}
 
 
 def test_edc16_local_link_params(app, monkeypatch):

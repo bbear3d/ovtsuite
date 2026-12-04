@@ -14,7 +14,7 @@ Two ways, by where the definition came from:
   references to shared axes, the function member lists and the header count
   follow. Unchanged, the output is the source file exactly.
 * **from anything else**: the file is written the way the Bosch-generated
-  DAMOS files in ``Reference/`` are (S80166 processor, LF line ends, ASCII):
+  DAMOS files in private reference data are (S80166 processor, LF line ends, ASCII):
   one ``/REG`` per conversion, one ``/SRC`` per axis input, ``/SPZ``
   parameter records and ``/FKT`` functions from the categories.
 

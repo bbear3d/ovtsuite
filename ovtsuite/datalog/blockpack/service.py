@@ -29,7 +29,7 @@ from .planner import allocate, source_picker
 from .provider import build_layout, provider_for
 
 #: about how long one group read takes, for the rate estimate when nothing
-#: was measured: the P475 LQ over TP 2.0 (Reference/Logs/ecu-lq-stock_*),
+#: was measured: the P475 LQ over TP 2.0 (private reference data),
 #: an EDC15 over KW1281 at 9600 baud (J2534EDC15Logging.txt)
 PER_GROUP_MS = {"edc16": 32.0, "edc15": 340.0}
 

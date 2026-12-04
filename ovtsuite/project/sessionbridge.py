@@ -127,6 +127,17 @@ def working_file(project: Project, sid: str, state: Images, *,
     if fmt is None:
         m = _main_member(project, sid)
         return ".bin", bytes(state.get(m.id, b"")) if m else b""
+    if fmt.kind == "vdo":
+        # A cluster version kept as the EEPROM chip stores it (enciphered: a
+        # raw chip read, or one made by Tools > Encrypt/Decrypt) is opened as
+        # that raw file, which the session deciphers like any chip read and
+        # enciphers again on save -- so the stored bytes stay the chip file.
+        # The .vdo container holds plain images only.
+        m = _main_member(project, sid)
+        data = bytes(state.get(m.id, b"")) if m else b""
+        from ..platforms import vdo_crypto as _crypt
+        if _crypt.is_encrypted_chip(data):
+            return ".bin", data
     cont = _c.Container(fmt)
     if log:
         cont.add(_c.BLOCK_LOG, log.encode("utf-8"))

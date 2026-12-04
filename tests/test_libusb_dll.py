@@ -102,3 +102,23 @@ def test_a_device_libusb_cannot_open_is_not_a_direct_openport(monkeypatch):
     assert openport._openable(_Dev(OSError("access"))) is True           # opens, then says why
     monkeypatch.setattr(sys, "platform", "linux")
     assert openport._openable(_Dev(NotImplementedError())) is True
+
+
+def test_vendored_macos_dylib_matches_its_pin_and_is_universal2():
+    mac = os.path.join(VENDOR, "macos")
+    with open(os.path.join(mac, "SHA256"), encoding="ascii") as f:
+        pinned, name = f.read().split()
+    data = open(os.path.join(mac, name), "rb").read()
+    assert name == "libusb-1.0.0.dylib"
+    # the signature (ad hoc here, the app's identity in a build) is part of the file,
+    # so the pin is of the file as committed
+    assert hashlib.sha256(data).hexdigest() == pinned
+    assert struct.unpack_from(">I", data, 0)[0] == 0xCAFEBABE            # fat header
+    n = struct.unpack_from(">I", data, 4)[0]
+    cpus = {struct.unpack_from(">I", data, 8 + 20 * i)[0] for i in range(n)}
+    assert cpus == {0x01000007, 0x0100000C}                              # x86_64, arm64
+
+
+def test_the_spec_refuses_a_macos_build_without_libusb():
+    spec = open(os.path.join(ROOT, "packaging", "ovtsuite.spec"), encoding="utf-8").read()
+    assert "OVTSUITE_ALLOW_NO_LIBUSB" in spec

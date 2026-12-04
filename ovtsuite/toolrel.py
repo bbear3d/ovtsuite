@@ -58,3 +58,22 @@ def has_vss(session) -> bool:
         return any(getattr(e, "name", "").startswith("VSSCD_ImpPerDist")
                    for e in (session.entities or ()))
     return _cached(session, "vss", probe)
+
+
+def has_dtc(session) -> bool:
+    """Tools > DTC / Fault-Path editor: only where there is a fault-code table
+    to edit -- an EDC15 or EDC16 engine file whose fault paths can be read, or
+    a file whose module gives a fault model (the ZF 6HP and 8HP gearboxes).
+    A VDO cluster, an EDC17, a ZF 5HP, an Aisin, a Climatronic or an EEPROM
+    file has none, so the item is not offered for them."""
+    if session is None:
+        return False
+
+    def probe():
+        plat = getattr(session, "platform", "")
+        if plat in ("edc15", "edc16") or getattr(session, "is_edc15", False):
+            from .dtc import DtcTable
+            return bool(DtcTable(session).paths)
+        from .tcu_dtc import model_for
+        return model_for(session)[0] is not None
+    return _cached(session, "dtc", probe)

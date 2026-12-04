@@ -17,10 +17,17 @@ A port is listed when something structural says a cable is behind it:
 * it is USB-backed -- pyserial found a USB parent device (``vid`` set; read
   from sysfs on Linux, from IOKit on macOS), or
 * on Linux, the kernel reports real UART hardware behind it: ``TIOCGSERIAL``
-  returns a type other than ``PORT_UNKNOWN``. Same probe KWHack and
+  returns a type other than ``PORT_UNKNOWN``. Same probe
   setserial/udev use.
 
 Windows lists only ports a driver created, so nothing is filtered there.
+
+A cable our own driver reaches directly -- an FTDI over D2XX (Windows, Linux) or
+libusb (pyftdi), on macOS a CH34x as well -- is offered under that name only, not
+a second time as the OS's COM / tty port: the direct route is the more reliable
+one, and the OS port would claim the same cable. Without a direct driver the OS
+port is kept. A CH34x on Windows or Linux is always its OS port (its direct libusb
+driver is not preferred there).
 
 The Tactrix OpenPort 2.0 is USB-backed too (CDC-ACM, so ``/dev/ttyACM*`` on
 Linux, ``cu.usbmodem*`` on macOS), but it is not a serial K-line cable: it is
@@ -68,9 +75,38 @@ def _uart_hardware(device: str) -> Optional[bool]:
         os.close(fd)
 
 
-def check(p) -> PortCheck:
-    """Whether one pyserial port entry is a cable worth offering, and why."""
+def direct_vendors(direct=None) -> set:
+    """USB vendor ids whose OS serial ports are not offered, because our own
+    driver drives their cables directly instead.
+
+    ``direct``: the ``(name, label)`` entries :func:`ftdi.list_ftdi_ports`
+    returned (a caller that already listed them passes them, so the USB bus
+    is not enumerated twice); None lists them here. FTDI (0x0403) on every
+    platform; CH34x (0x1A86) only on macOS."""
+    out = set()
+    try:
+        if direct is None:
+            from . import ftdi
+            direct = ftdi.list_ftdi_ports()
+        for name, _label in direct:
+            if name.lower().startswith("ch34x://"):
+                if sys.platform == "darwin":
+                    out.add(0x1A86)
+            else:
+                out.add(0x0403)
+    except Exception:
+        pass
+    return out
+
+
+def check(p, direct_vendors=()) -> PortCheck:
+    """Whether one pyserial port entry is a cable worth offering, and why.
+
+    ``direct_vendors`` (see :func:`direct_vendors`): a cable of one of these
+    vendors is driven by our own driver, so its OS port is not offered."""
     vid, pid = getattr(p, "vid", None), getattr(p, "pid", None)
+    if vid in direct_vendors and (vid, pid) != OPENPORT_IDS:
+        return PortCheck(p, False, "driven directly by our own driver instead")
     if (vid, pid) == OPENPORT_IDS:
         return PortCheck(p, False, "OpenPort 2.0: offered as a J2534 device, not a serial port")
     if sys.platform.startswith("win"):
@@ -87,15 +123,17 @@ def check(p) -> PortCheck:
     return PortCheck(p, False, "not USB-backed (Bluetooth or internal port)")
 
 
-def scan() -> List[PortCheck]:
-    """Every OS serial port with its verdict (see :func:`check`)."""
+def scan(direct=None) -> List[PortCheck]:
+    """Every OS serial port with its verdict (see :func:`check`). ``direct``:
+    the directly driven cables already listed (see :func:`direct_vendors`)."""
     try:
         from serial.tools import list_ports
     except Exception:
         return []
-    return [check(p) for p in sorted(list_ports.comports(), key=lambda p: p.device)]
+    hide = direct_vendors(direct)
+    return [check(p, hide) for p in sorted(list_ports.comports(), key=lambda p: p.device)]
 
 
-def cable_ports():
+def cable_ports(direct=None):
     """The pyserial entries of the ports that are real cables."""
-    return [c.info for c in scan() if c.listed]
+    return [c.info for c in scan(direct) if c.listed]

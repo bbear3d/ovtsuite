@@ -2,7 +2,7 @@
 # 1A 9B (7F 1A 11) and identifies through data identifiers; its coding is the
 # three-byte long form read with 22 06 00 (length from 22 06 01); it serves the
 # installation list on 22 04 A1. All from Bear's autoscan capture
-# (Reference/Logs/VCDS-Autoscan.log).
+# (private reference data).
 kind: module
 match: { addr: "19", protocol: kwp2000, generation: C6 }
 name: CAN gateway (C6, TP 2.0)

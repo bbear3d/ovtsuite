@@ -168,7 +168,7 @@ def test_kline_framer_resync_and_kw1281():
     assert out[1].data == bytes.fromhex("0501F64142") and "KW1281" in out[0].note
 
 
-def test_capture_reads_kwhack_kline_sniffer_log():
+def test_capture_reads_kline_sniffer_log():
     d = tempfile.mkdtemp()
     p = os.path.join(d, "mpps.log")
     with open(p, "w") as fh:
@@ -207,7 +207,7 @@ def test_capture_source_tag_roundtrip_and_backward_compat():
     assert lines[3] == "(1757160000.800000) can 300#A1"                   # no tag written
     back = C.read(p)
     assert [(r.src, r.bus, r.tx, r.data) for r in back] == [(r.src, r.bus, r.tx, r.data) for r in recs]
-    # an old log, a plain candump line and a KWHack burst line carry no source
+    # an old log, a plain candump line and a K-line sniffer burst line carry no source
     assert C.parse_line("(1757160000.123456) can 200#01C00010000301").src == ""
     assert C.parse_line("(1699999999.000100) can0 7E8#06410C1AF8").src == ""
     assert C.parse_line("[t=1.5]    2 bytes: 82 10").src == ""
@@ -591,5 +591,81 @@ def test_capture_file_is_rewritten_sorted_when_a_late_record_lands_out_of_order(
         w.stop()
         got = [r.t for r in C.read(path)]
         assert got == [10.0, 10.2, 10.5]
+    finally:
+        d.close()
+
+
+@pytest.mark.slow
+def test_dialog_inline_warnings_chips_and_preset(monkeypatch, tmp_path):
+    d, S, boxes, FakeCan, FakeTap = _dialog(monkeypatch, tmp_path)
+    try:
+        row = _two_sources(d, S)
+        d._validate()
+        # both sources valid and on different devices: ready, no notes
+        assert d.chip_a.text() == "ready" and row.chip.text() == "ready"
+        assert d.issue_a.isHidden() and row.issue.isHidden()
+        # B on the same OpenPort as A: B is flagged before Start is pressed
+        row.kind_box.setCurrentIndex(0)
+        row.dev_box.clear()
+        row.dev_box.addItem("fake openport", S.OPENPORT_USB)
+        assert row.chip.text() == "needs fix" and not row.issue.isHidden()
+        assert "only be opened once" in row.issue.text() and "source A" in row.issue.text()
+        assert d.chip_a.text() == "ready"
+        # a running capture shows its rows on the chips
+        row.kind_box.setCurrentIndex(2)
+        row.dev_box.clear()
+        row.dev_box.addItem("fake port", "/dev/ttyFAKE")
+        d._toggle()
+        assert sorted(d._workers) == ["A", "B"] and d.preset_btn.isEnabled() is False
+        d._workers["A"].opened.emit("CAN at 500000, battery 12.4 V via x")
+        assert d.chip_a.text() == "CAN at 500000, battery 12.4 V"
+        d._workers["A"].frames.emit([_rec(d._clock.now(), "A")])
+        d._flush()
+        d._update_chips()
+        assert d.chip_a.text().endswith("rows")
+        d._toggle()                                   # Stop
+        assert d.start_btn.text() == "Start" and d.preset_btn.isEnabled()
+        assert d.chip_a.text() == "ready"
+    finally:
+        d.close()
+
+
+@pytest.mark.slow
+def test_dialog_preset_sets_a_can_500000_and_b_serial_10400(monkeypatch, tmp_path):
+    d, S, boxes, FakeCan, FakeTap = _dialog(monkeypatch, tmp_path)
+    try:
+        monkeypatch.setattr(S, "_device_choices", lambda serial: (
+            [("USB UART FT232R (FTDI)", "/dev/ttyUSB9", True)] if serial
+            else [("fake openport", S.OPENPORT_USB, True)]))
+        d.src_box.setCurrentIndex(1)                  # start from something else
+        d._preset()
+        specs = d._specs()
+        assert [sp["id"] for sp in specs] == ["A", "B"]
+        assert specs[0]["kind"] == S.KIND_CAN and specs[0]["rate"] == 500000
+        assert specs[0]["dev"] == S.OPENPORT_USB
+        assert specs[1]["kind"] == S.KIND_SERIAL and specs[1]["rate"] == 10400
+        assert specs[1]["dev"] == "/dev/ttyUSB9"
+        d._preset()                                   # again: still one B
+        assert len(d._rows) == 1
+    finally:
+        d.close()
+
+
+@pytest.mark.slow
+def test_dialog_default_capture_folder_is_documents_ovt_suite_sniffer(monkeypatch, tmp_path):
+    from ovtsuite.flash import flashtrace
+    monkeypatch.setattr(flashtrace, "documents_dir", lambda: str(tmp_path / "Documents"))
+    d, S, boxes, FakeCan, FakeTap = _dialog(monkeypatch, tmp_path)
+    try:
+        d._set_default_path()
+        want = tmp_path / "Documents" / "OVT-Suite" / "Sniffer"
+        assert os.path.dirname(d.path_edit.text()) == str(want)
+        assert os.path.basename(d.path_edit.text()).startswith("capture_")
+        _two_sources(d, S)
+        d.rec_chk.setChecked(True)
+        d._set_default_path()
+        d._toggle()                                  # Start creates the folder
+        assert want.is_dir() and sorted(d._workers) == ["A", "B"]
+        d._toggle()
     finally:
         d.close()

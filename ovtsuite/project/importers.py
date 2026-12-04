@@ -402,7 +402,7 @@ def _import_frf(project, data, filename, into_set, branch):
 
 
 def _import_backup15(project, data, filename, into_set, branch):
-    """An old KWHack ``.edc15bak`` (flash + EEPROM): imported only -- the
+    """An old ``.edc15bak`` (flash + EEPROM): imported only -- the
     project keeps both as members; nothing writes the format any more."""
     from ..flash import backup15 as _bk
     flash, eeprom, _variant = _bk.parse(data)

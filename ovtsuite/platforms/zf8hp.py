@@ -43,7 +43,7 @@ a successful download (declared in the block's own header, see
 :class:`BlockHeader`), which a flash-delivery file therefore never carries.
 
 THE BLOCK DESCRIPTOR: every block starts with the same ZF header (DB_1/2/3/4
-of every file, and the Gen2 4 MB images in Reference/ZF8HP/A2L use it too):
+of every file, and the Gen2 4 MB images in private reference data use it too):
 
     +0x00  87 65 43 kk       magic; kk = block kind (0xC1 program, 0x30 loader,
                              0x83 calibration)
@@ -75,7 +75,7 @@ THE PARAMETER POINTER TABLE: the calibration block's data proper begins with a
 table of big-endian 32-bit absolute addresses (from base+0x80 up to a
 terminating word outside the block), one per calibration parameter, in the
 A2L's own characteristic order. Verified on the Gen2 image in
-Reference/ZF8HP/A2L: 14,098 of its 14,288 distinct table entries ARE
+private reference data: 14,098 of its 14,288 distinct table entries ARE
 CHARACTERISTIC addresses of the matching A2L, in file order. The Gen1 table
 has ~9,800 entries. See :func:`pointer_table`.
 """

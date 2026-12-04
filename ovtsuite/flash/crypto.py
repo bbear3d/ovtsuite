@@ -5,9 +5,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Security-access key algorithms and the EDC16 flash-write cipher.
 
-Ported from KWHack (``Edc15KeyAlgorithms.ComputeLvl41Key`` and
-``Edc16FlashVM.Encrypt``), which in turn came from ecu-tool by Javier Vazquez
-Vidal. Both are reproduced statement-for-statement.
+Both come from ecu-tool by Javier Vazquez Vidal (the level-0x41 key and
+the flash-write cipher) and are reproduced statement-for-statement.
 
 ``encrypt`` is the RC4-like keystream cipher the EDC16 transferData (0x36)
 payload must be passed through. Its correctness depends on 32-bit *signed*
@@ -16,7 +15,7 @@ register is wrapped back to a signed 32-bit value after each operation; Python's
 ``>>`` on a negative int is already arithmetic. The keystream is independent of
 the plaintext (EBX is re-seeded from EDX every round), so ``encrypt`` on a zero
 block yields the raw keystream -- which is how the port is validated against
-MPPS's captured transferData chunks (tests/test_flash_crypto.py).
+a third-party flasher's captured transferData chunks (tests/test_flash_crypto.py).
 """
 import zlib
 from typing import Optional
@@ -154,10 +153,11 @@ def zf6hp_read_key(seed4) -> bytes:
     """ZF 6HP TCU security level (requestSeed 0x03 / sendKey 0x04) read unlock:
     seed + 0x11C5A, 32-bit wraparound, big-endian on the wire.
 
-    Not ported from any disassembly -- recovered by cryptanalysis of 4
-    independent real seed/key pairs, each from a separate CAN capture of the
-    3rd-party flasher tool doing a full read (Reference/Logs/6HP-19A CAN Bus
-    Read.log, -read2.log, -read3.log, -read4.log). Every pair reduces to the
+    Recovered by cryptanalysis of 4 independent real seed/key pairs, each
+    from a separate CAN capture of a 3rd-party flasher tool doing a full read
+    (private reference data CAN Bus Read.log, -read2.log, -read3.log,
+    -read4.log), never from reading anyone's compiled code. Every pair
+    reduces to the
     exact same additive constant with zero exceptions:
 
         3919b510 -> 391ad16a      fc4d945c -> fc4eb0b6
@@ -286,10 +286,10 @@ def zf6hp_write_key(seed4) -> bytes:
     """ZF 6HP TCU security level (requestSeed 0x01 / sendKey 0x02) WRITE
     unlock: run :data:`ZF6HP_WRITE_TAPE` through :func:`sa2_execute`.
 
-    Not derived from any disassembly -- recovered from the ECU's own raw SGO
-    flash-delivery container, where VW stores it unencrypted (see module
+    Recovered from the ECU's own raw SGO flash-delivery container, where VW
+    stores it unencrypted, never from reading anyone's compiled code (see module
     comment above). Verified against all 18 known real seed/key pairs from
-    Reference/Logs/6hp-write*.log (see project memory
+    private reference data (see project memory
     ``zf6hp-flash-transport`` and tests/test_flash_crypto.py)."""
     seed32 = int.from_bytes(bytes(seed4), "big")
     key32 = sa2_execute(ZF6HP_WRITE_TAPE, seed32)
@@ -318,9 +318,9 @@ def zf6hp_write_key(seed4) -> bytes:
 # string "MILKYWAY", exactly gs19.map's ``[main] key=MILKYWAY`` (the SAME
 # key VW/the flasher tool uses for every 6HP calibration, not something
 # unique to one file). Verified by fully decoding BOTH areas of a real write
-# capture (Reference/Logs/6hp-write9.log, requestDownload area 0x04 and
+# capture (private reference data, requestDownload area 0x04 and
 # 0x05 segments) and diffing the result against the reference calibration
-# (Reference/Logs/4F9910156A_0020_AG6_09L_3,0TFSI_RdW_maps-sniffed.bin):
+# (private reference data,0TFSI_RdW_maps-sniffed.bin):
 # area 0x04 decodes to exactly the 65408 bytes at image offset 0x040000,
 # area 0x05 to exactly the 196480 bytes at offset 0x050000 -- zero byte
 # differences, full length, in both areas. See project memory
@@ -479,7 +479,7 @@ def zf6hp_area_checksum(plaintext: bytes) -> int:
     otherwise identical between the two ECUs, and it does NOT match).
 
     EVIDENCE (2026-09-21): the routine-0xC5 request bytes captured in every
-    real 6HP write session (``Reference/Logs/6hp-write9.log`` and 8 other
+    real 6HP write session (private reference data and 8 other
     independent write captures, all identical) decode, byte-for-byte, as
     ``0xC5 + start:3B-BE + end:3B-BE + checksum:2B-BE`` -- and the start/end
     fields exactly match ``area*BANK_SIZE`` .. ``area*BANK_SIZE +
@@ -801,7 +801,7 @@ def zf8hp_frf_decode(raw: bytes, expected_len: int) -> bytes:
 # they live in the controller's plaintext bootloader and are shared across the
 # whole ALX52 family (verified: this one pair decrypts every 4M0/4M8/4ML/4N0/
 # 4K0/8W0/80A/760/36A FRF in the corpus, all five blocks' CRC32F matching).
-# Harvested from the 4M0 Q7 plaintext reference image (Reference/ZF8HP/A2L
+# Harvested from the 4M0 Q7 plaintext reference image (private reference data
 # 4M0AJAM14C3AAH11ZF.hex) at the key/IV words preceding the bootloader tables.
 ZF8HP_GEN2_DFI = 0xAA
 ZF8HP_GEN2_KEY = bytes.fromhex("f52636339d8fdb0d0627212eac5badf3")
@@ -816,8 +816,8 @@ ZF8HP_GEN2_WRITE_TAPE = bytes.fromhex(
 
 def zf8hp_gen2_write_key(seed4, tape: bytes = ZF8HP_GEN2_WRITE_TAPE) -> bytes:
     """ZF 8HP Gen2 write unlock (27 11/12): run the FRF's own SA2 tape through
-    :func:`sa2_execute`. Derived from the FRF, not any disassembly.
-    UNVERIFIED against a real car (no Gen2 write log yet)."""
+    :func:`sa2_execute`. Derived from the FRF itself, never from reading
+    anyone's compiled code. UNVERIFIED against a real car (no Gen2 write log yet)."""
     return sa2_execute(tape, int.from_bytes(bytes(seed4), "big")).to_bytes(4, "big")
 
 

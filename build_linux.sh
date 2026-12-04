@@ -28,7 +28,7 @@
 #   --rebuild-packages  rebuild every .deb even when its contents have not changed (by default a
 #                   .deb whose files, control data and this script match what it was last built
 #                   from is left as it is)
-#   --regen-data    regenerate the definition files and search index from Reference/ first.
+#   --regen-data    regenerate the definition files and search index from private reference data first.
 #                   By default the checked-in ovtsuite/data is packaged as it is -- exactly
 #                   what the Windows build (build.ps1) ships -- so both platforms carry the same
 #                   data and a build never rewrites tracked files in a shared checkout.
@@ -519,25 +519,14 @@ done
 #   0403:6001 6010 6011 6014 6015
 #               FTDI's own FT232R / FT2232 / FT4232 / FT232H / FT-X PIDs -- the set pyftdi
 #               enumerates for the direct-FTDI route (raw USB access needed)
-#   0403:fa24   Ross-Tech HEX-USB, the non-standard PID in flash/ftdi.py KNOWN_NONSTANDARD
+#   0403:fa24 fa3f
+#               Ross-Tech HEX-USB and the VasyaDiagnost/Car2diag clone, the non-standard
+#               PIDs in flash/ftdi.py KNOWN_NONSTANDARD
 #   tty nodes of ANY FTDI (0403) or WCH (1a86: CH340/CH341/CH9102) adapter -- the pyserial
 #               K-line route opens /dev/ttyUSB* whatever the PID (flash/diag.py CH34X_VID)
 RULES="$PAY/usr/lib/udev/rules.d/70-$B_PKG.rules"
-cat > "$RULES" <<EOF
-# $B_APP_NAME: give the logged-in user access to its diagnostic cables (no root, no groups).
-
-# Tactrix OpenPort 2.0 and clones - direct USB (libusb) route. It enumerates as CDC-ACM
-# (/dev/ttyACM*), so ModemManager would probe it with AT commands on plug-in -- the same
-# "at..." command set the OpenPort speaks -- and fight the app for it: tell it to keep off.
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idProduct}=="cc4d", MODE="0660", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="cc4d", ENV{ID_MM_DEVICE_IGNORE}="1"
-
-# FTDI K-line cables - direct-FTDI (pyftdi / libusb) route
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idProduct}=="6001|6010|6011|6014|6015|fa24", TAG+="uaccess"
-
-# FTDI and WCH CH34x K-line cables as /dev/ttyUSB* - serial (pyserial) route
-SUBSYSTEM=="tty", ATTRS{idVendor}=="0403|1a86", TAG+="uaccess"
-EOF
+# the rule text lives in packaging/linux/70-ovtsuite.rules (also used by source checkouts)
+install -D -m 0644 "$ROOT/packaging/linux/70-ovtsuite.rules" "$RULES"
 chmod 0644 "$RULES"
 
 INSTALLED_KB="$(du -sk "$PAY" | cut -f1)"

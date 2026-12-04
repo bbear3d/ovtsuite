@@ -11,7 +11,7 @@
 
 ``can`` / ``can-tx`` (our own transmissions, when the device echoes them) /
 ``kline`` (a framed K-line message) / ``kraw`` (unframed K-line bytes from a
-passive serial tap; the burst lines of KWHack's ``kline_sniffer.py`` logs load
+passive serial tap; the burst lines of K-line sniffer logs load
 as these too); the id is hex (29-bit ids have 8 digits), the data
 hex without separators.  When several sources are captured at once each line
 ends with ``@<source>`` (``(t) can 200#01C0 @A``); lines without it are
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
 _LINE = re.compile(r"^\((\d+(?:\.\d+)?)\)\s+(\S+)\s+([0-9A-Fa-f]+)#([0-9A-Fa-f]*)(?:\s+@(\S+))?\s*$")
-# KWHack Tools/kline_sniffer.py burst lines: "[t=31428.695716]    5 bytes: 82 10 F1 10 89"
+# K-line sniffer burst lines: "[t=31428.695716]    5 bytes: 82 10 F1 10 89"
 _KLINE_SNIFFER = re.compile(r"^\[t=(\d+(?:\.\d+)?)\]\s+\d+\s+bytes:\s*([0-9A-Fa-f ]+)\s*$")
 
 

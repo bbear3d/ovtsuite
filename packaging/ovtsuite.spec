@@ -237,10 +237,14 @@ if sys.platform == "darwin":
     if _mac_libusb:
         print("libusb: bundling %s" % _mac_libusb)
         binaries.append((_mac_libusb, "."))
+    elif os.environ.get("OVTSUITE_ALLOW_NO_LIBUSB"):
+        print("WARNING: no libusb-1.0 dylib to bundle; the app needs a system libusb "
+              "(brew install libusb / sudo port install libusb) for the direct USB routes")
     else:
-        print("WARNING: no libusb-1.0 dylib to bundle (packaging/vendor/libusb/README.md, "
-              "macOS section): the app falls back to a system libusb "
-              "(brew install libusb / sudo port install libusb) for the OpenPort and FTDI direct routes")
+        raise SystemExit(
+            "no usable libusb-1.0 dylib for this macOS build: the vendored universal2 copy "
+            "packaging/vendor/libusb/macos/ is missing (see packaging/vendor/libusb/README.md). "
+            "Set OVTSUITE_ALLOW_NO_LIBUSB=1 to build without one.")
 
 # -- one copy of the code ------------------------------------------------------
 # The code is in ONE place: the PYZ archive appended to OVTSuite.exe (the

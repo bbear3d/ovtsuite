@@ -373,6 +373,21 @@ class TunerSession:
         #: the native container holds the image byte-swapped (a project's
         #: working file of a byte-swapped read): saved back the same way
         self._stored_swapped = False
+        #: this VDO C5 cluster's file came from a raw, enciphered EEPROM chip
+        #: read: opened deciphered (the mask below), saved back enciphered.
+        #: The odometer cannot be deciphered without a reference reading of
+        #: the SAME cluster (ovtsuite.platforms.vdo_crypto); see
+        #: set_c5_odometer_stream() and the decode_c5_odometer*() methods.
+        #: Until decoded, its 16 bytes are the chip's own raw ones.
+        self._c5_chip_read = False
+        self._c5_mask = None             # the recovered {K, axor, P, flag}
+        #: this cluster's own raw chip bytes for the odometer, as imported
+        #: (never changed afterwards): what decode_c5_odometer() derives its
+        #: odometer stream from.
+        self._c5_odo_chip_raw = None
+        #: that stream, once known (None: not decoded -- an edit still saves,
+        #: but not correctly enciphered for this cluster's own EEPROM).
+        self._c5_odo_stream = None
         #: how a loose internal-flash (MPC) file is stored when it is not the
         #: plain image -- ``{"format": ..., "trailer": hex}`` of
         #: ``platforms.edc16.mpc_format_of``: it is opened decoded and saved
@@ -581,6 +596,35 @@ class TunerSession:
                     "16-bit word exchanged, as 16-bit bench/BDM readers save a "
                     "ZF 5HP flash). It is shown in the TCU's own byte order and "
                     "saved back byte-swapped, like the original.")
+            else:
+                from .platforms import vdo as _vdop
+                if _vdop.byte_swapped(self.binfile.data):
+                    # A VDO cluster EEPROM read with every 16-bit word's two
+                    # bytes exchanged, as some chip-programmer software
+                    # saves one read two bytes at a time.
+                    self.binfile = BinaryFile.from_bytes(
+                        _vdop.swap16(bytes(self.binfile.data)),
+                        os.path.basename(path))
+                    self._byte_swapped = True
+                else:
+                    from .platforms import vdo_crypto as _c5crypt
+                    if _c5crypt.is_encrypted_chip(self.binfile.data):
+                        # An Audi C5-family cluster's EEPROM, read raw off
+                        # the chip (desoldered, or over its own pins) rather
+                        # than over OBD: deciphered for editing, re-enciphered
+                        # on save (see ovtsuite.platforms.vdo_crypto and
+                        # save()). The odometer needs the mask's stream too
+                        # (set_c5_odometer_stream); without it, it is kept
+                        # exactly as the chip stored it.
+                        mask = _c5crypt.recover_mask(bytes(self.binfile.data))[0]
+                        plain = _c5crypt.decrypt(bytes(self.binfile.data), mask)
+                        self.binfile = BinaryFile.from_bytes(
+                            plain, os.path.basename(path))
+                        self._c5_chip_read = True
+                        self._c5_mask = mask
+                        self._c5_odo_chip_raw = bytes(
+                            plain[_c5crypt.ODOMETER_ADDR:
+                                  _c5crypt.ODOMETER_ADDR + 16])
         self.path = path
         data = bytes(self.binfile.data)
         # Platform, from format-defined markers rather than the file size --
@@ -677,9 +721,9 @@ class TunerSession:
         self.last_checksum = None
         # (The EDC16 content digest -- needed to flash edited blocks over
         # KWP2000/OBD -- is always checked and regenerated: an edited
-        # calibration block gets the canonical MPPS-identical trailer, harmless
-        # on the bench/BDM path; an unedited one keeps its genuine OEM
-        # signature. See _checksum_opts.)
+        # calibration block gets the canonical trailer other flashers also
+        # write, harmless on the bench/BDM path; an unedited one keeps its
+        # genuine OEM signature. See _checksum_opts.)
         # When True a ZF 6HP save/correct ALSO rewrites the program/boot-area
         # descriptor self-CRCs (zlib CRC-32), not just the calibration checksum.
         # Off by default: a calibration tune never changes a 28-byte descriptor
@@ -1386,6 +1430,73 @@ class TunerSession:
         except _modapi.ChecksumError:
             return bytes(mpc)
 
+    def set_c5_odometer_stream(self, stream: bytes) -> bool:
+        """Decode the odometer of a VDO C5 chip read with its mask's odometer
+        stream (:mod:`ovtsuite.platforms.vdo_crypto`): from here the working
+        image holds the true reading, and a save enciphers it again. The
+        decoded reading is the file's own, so it does not count as a change.
+        False for any other session, or when the stream does not give a
+        plausible odometer for this file."""
+        if not self._c5_chip_read or self._c5_odo_chip_raw is None:
+            return False
+        from .platforms import vdo_crypto as _c5crypt
+        block = _c5crypt.apply_odometer_stream(self._c5_odo_chip_raw,
+                                               bytes(stream))
+        if not _c5crypt.odometer_consistent(block):
+            return False
+        self._install_c5_odometer(block, bytes(stream))
+        return True
+
+    def decode_c5_odometer(self, reference_cable16: bytes) -> bool:
+        """The same from a reading of the SAME cluster
+        (``reference_cable16``: 16 cable-order bytes, as an OBD read's own
+        ``0x42``-``0x51``). False when it does not fit this file's chip bytes
+        (wrong cluster, or not a chip read)."""
+        if not self._c5_chip_read or self._c5_odo_chip_raw is None:
+            return False
+        from .platforms import vdo_crypto as _c5crypt
+        g = _c5crypt.odometer_stream(self._c5_odo_chip_raw,
+                                     bytes(reference_cable16))
+        if g is None:
+            return False
+        self._install_c5_odometer(bytes(reference_cable16), g)
+        return True
+
+    def decode_c5_odometer_km(self, km: int) -> bool:
+        """The same from the mileage the cluster's dash showed when its chip
+        was read. False unless that exact figure fits this file."""
+        if not self._c5_chip_read or self._c5_odo_chip_raw is None:
+            return False
+        from .platforms import vdo_crypto as _c5crypt
+        g = _c5crypt.odometer_stream_for_km(self._c5_odo_chip_raw, km)
+        if g is None:
+            return False
+        self._install_c5_odometer(_c5crypt.odometer_block_for_km(km), g)
+        return True
+
+    def _install_c5_odometer(self, block: bytes, stream: bytes) -> None:
+        from .platforms import vdo_crypto as _c5crypt
+        a = _c5crypt.ODOMETER_ADDR
+        self.binfile.data[a:a + 16] = block
+        # the baselines for "modified" and for version checkpoints (absent
+        # while the model is still being built)
+        for name in ("original", "_last_saved_snapshot"):
+            old = self.__dict__.get(name)
+            if old is not None:
+                setattr(self, name, bytes(old[:a]) + block + bytes(old[a + 16:]))
+        self._c5_odo_stream = stream
+
+    def c5_odometer_chip_bytes(self, data) -> bytes:
+        """The odometer of ``data`` (a plain image of this chip read) as its
+        chip stores it: enciphered with the mask's stream, or, while that is
+        unknown, the bytes as they stand."""
+        from .platforms import vdo_crypto as _c5crypt
+        a = _c5crypt.ODOMETER_ADDR
+        block = bytes(data[a:a + 16])
+        if self._c5_odo_stream is None:
+            return block
+        return _c5crypt.apply_odometer_stream(block, self._c5_odo_stream)
+
     def save(self, path: Optional[str] = None, fix_checksum: bool = True,
              backup: bool = True, write_log: bool = True,
              label: str = "", durable: bool = True) -> str:
@@ -1531,6 +1642,13 @@ class TunerSession:
             # a plain file of a byte-swapped original: written the same way
             from .platforms import edc15 as _e15p
             data = _e15p.swap16(data)
+        elif self._c5_chip_read:
+            # a VDO C5 cluster's raw, enciphered EEPROM read: re-enciphered
+            # with the mask it was opened with
+            from .platforms import vdo_crypto as _c5crypt
+            data = _c5crypt.encrypt(
+                data, self._c5_mask,
+                odometer_raw=self.c5_odometer_chip_bytes(data))
         directory = _os.path.dirname(_os.path.abspath(out)) or "."
         tmp = _os.path.join(directory, ".%s.tmp" % _os.path.basename(out))
         with open(tmp, "wb") as fh:

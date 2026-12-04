@@ -148,4 +148,79 @@ def record_kline_baud(addr: str, baud: int, generation: str = "", name: str = ""
     return path, True
 
 
-__all__ = ["record_addresses", "record_kline_baud", "ensure_local_pack", "local_pack_dir", "LOCAL_PACK_ID"]
+#: the keys of a module's learned K-line profile (``kwp_profile`` on its row)
+PROFILE_KEYS = ("header", "session", "keyword", "parity", "init", "ident", "dtc", "caps")
+
+
+def clean_profile(profile: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of ``profile`` worth keeping: known keys with a value. A header is
+    an address or the word ``none`` (a header with no address bytes)."""
+    out: Dict[str, Any] = {}
+    for k in PROFILE_KEYS:
+        v = (profile or {}).get(k)
+        if v is None or v == "" or v == {} or v == []:
+            continue
+        if k == "header" and v != "none":
+            v = int(v)
+        out[k] = v
+    return out
+
+
+def record_kline_link(addr: str, profile: Dict[str, Any], baud: int = 0, generation: str = "",
+                      name: str = "") -> Tuple[str, bool]:
+    """Remember how a K-line module was reached -- the baud rate (``kline.baud``)
+    and the rest of what worked (``kwp_profile``: the header the module answers,
+    its session byte, the keyword it reported, the parity and init that woke
+    it, the identification option and fault request that worked) -- on its
+    learned row, so the next connection tries those first. Values already
+    recorded are replaced by newer ones; a key the new profile lacks is kept.
+    Only a connection that worked may be recorded: the data is facts about one
+    module, never a guess. Returns ``(path, changed)``."""
+    addr = str(addr or "").upper()
+    prof = clean_profile(profile)
+    if not addr or not (prof or baud):
+        return "", False
+    d = ensure_local_pack()
+    path = _doc_path(d)
+    body: Dict[str, Any] = {"kind": "addressing", "modules": []}
+    if os.path.isfile(path):
+        try:
+            loaded = yamlio.read(path)
+            if isinstance(loaded, dict) and isinstance(loaded.get("modules"), list):
+                body = loaded
+        except Exception:
+            pass
+    body["kind"] = "addressing"
+    rows: List[Dict[str, Any]] = body["modules"]
+    gens = [generation] if generation else []
+    row = next((r for r in rows if str(r.get("addr", "")).upper() == addr
+                and sorted(r.get("generations") or []) == sorted(gens)), None)
+    if row is None:
+        row = {"addr": addr, "name": str(name or "Module %s" % addr)}
+        if gens:
+            row["generations"] = gens
+        rows.append(row)
+    changed = False
+    if baud:
+        kline = dict(row.get("kline") or {})
+        if kline.get("baud") != int(baud):
+            kline["baud"] = int(baud)
+            row["kline"] = kline
+            changed = True
+    if prof:
+        cur = dict(row.get("kwp_profile") or {})
+        merged = dict(cur)
+        merged.update(prof)
+        if merged != cur:
+            row["kwp_profile"] = merged
+            changed = True
+    if not changed:
+        return path, False
+    row.setdefault("source", "capture")
+    row["note"] = "K-line link recorded by OVT Diag, %s" % time.strftime("%Y-%m-%d")
+    _write(path, body)
+    return path, True
+
+
+__all__ = ["record_addresses", "record_kline_baud", "record_kline_link", "clean_profile",
+           "ensure_local_pack", "local_pack_dir", "LOCAL_PACK_ID"]

@@ -50,6 +50,7 @@ def _own_config(tmp_path, monkeypatch):
     BAUDS.clear()
     monkeypatch.setattr(LN, "record_kline_baud",
                         lambda addr, baud, generation="", name="": (BAUDS.append((addr, baud)), ("", True))[1])
+    monkeypatch.setattr(LN, "record_kline_link", lambda *a, **k: ("", False))
 
 
 BAUDS = []

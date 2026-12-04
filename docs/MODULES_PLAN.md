@@ -267,7 +267,7 @@ EDC16 modules with their source. Once the release with compiled packages is publ
 - **What it leaves:**
   - the base installers, deltas and `SHA256SUMS.txt`, whose entries for the deleted files are
     then simply unused;
-  - the local `Reference\ModuleReleases`, which the compatibility test needs.
+  - the local private reference data, which the compatibility test needs.
 
 ### User interface
 
@@ -325,7 +325,7 @@ EDC16 modules with their source. Once the release with compiled packages is publ
 - `-Modules zf8hp,edc16`: package only these modules (default `all`).
 - `-BaseOnly`: no modules.
 - `-Unsigned`: development builds only. Signed builds keep each new module version in
-  `Reference\ModuleReleases` for the compatibility test.
+  private reference data for the compatibility test.
 - `-RebuildInstallers`: rebuild every requested installer even if unchanged.
 - `-Installers full,base,modules,modules-checksum,flasher,sniffer,logger,tools`. The default
   is `full`, and `main` is the old name for it.
@@ -375,7 +375,7 @@ A newer app keeps loading modules built for older ones, as far as possible:
   `eeprom_locate`.
 - **`ModuleSpec` only gains fields, with defaults.**
 - **Released modules are tested against every newer app.** Signed builds keep each new module
-  version in `Reference\ModuleReleases`. `tests/test_module_compat.py` installs each one into a
+  version in private reference data. `tests/test_module_compat.py` installs each one into a
   base-only copy of the current app, in a clean interpreter, imports every hook and calls its
   checksum hook. A base change that breaks an older module fails there before a release.
 

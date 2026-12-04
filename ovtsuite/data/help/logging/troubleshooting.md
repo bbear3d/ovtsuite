@@ -44,7 +44,7 @@ order: 80
 
 | Problem | What to try |
 |---|---|
-| "Cannot read ...: not a KWHack data log" | The file is neither the native nor the VCDS CSV layout. |
+| "Cannot read ...: not a native data log" | The file is neither the native nor the VCDS CSV layout. |
 | A column is not on the chart | Only plain numbers are drawn; text values (and N/A) are not. A text cell that spells a number — the 6HP19's engaged gear, "3" — counts as a number (also in older logs, where it was written as `"3 "`); a letter such as "R" leaves a gap. |
 | The tab says "Reading ..." for a while | A long log is still being read; the chart and table fill in when it is done. |
 

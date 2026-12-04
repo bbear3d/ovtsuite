@@ -83,9 +83,9 @@ PROGRAM_SECTOR = 0x040000              # external-flash sector
 # Program extent by dataset id (edc16_write.program_extent uses it when the
 # container declares no end). Evidence, all in docs/EDC16_FLASH_BLOCKS.md
 # ("Program extent by project"): the one EDC16 .sgo in the repo
-# (Reference/_incoming/03G906016LQ_0971.sgo, P475AAXE) declares its 0x40000
+# (private reference data, P475AAXE) declares its 0x40000
 # section 0x140000 long (end 0x180000); the 295 SGO-unpacked 2 MB images in
-# Reference/EDC16-SGO-Unpacked (data can only come from a declared section)
+# private reference data (data can only come from a declared section)
 # carry program data in the last 64 KB sector (0x170000-0x17FFFF) for every
 # P447, P529 and P475 dataset except the P475 "U8" generation (P475U8A7/D3/D4),
 # which, like every P350U8, holds nothing above 0xA0000.

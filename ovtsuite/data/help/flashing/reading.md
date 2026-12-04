@@ -13,7 +13,7 @@ every unit before you write to it, and save the read.
 1. Connect the cable; ignition on, engine off.
 2. Open **Tools > ECU read / write...** (or the OVT Flasher).
 3. Choose the **ECU**. For a unit that only talks over CAN, **Transport**
-   switches to **CAN / TP 2.0 (J2534 / OpenPort)** by itself.
+   switches to **CAN-Bus** by itself.
 4. Choose the cable in **Port** / **Device**; click **Refresh** if it is
    missing. For K-line, choose a **Speed** (start with **Medium**).
 5. Click **Read flash**. (The Climatronic cannot be read over OBD; only
@@ -41,10 +41,34 @@ byte-stream channel -- the same sequence a KKL cable runs.
 Every read goes into an **OVT project**, with the read itself as the
 project's original -- the first version of its history, never changed (see
 [Projects](../projects.md)). When a read finishes in the main window you are
-asked what to do with it:
+asked what to do with it. The question starts with a bold line saying how
+long the read took -- *Read 2.0 MB in 1:42 (20.0 KB/s)* -- the whole
+operation, connecting and unlocking included; the time and size are also kept
+with the read in the project (its source information), not in its name. Every
+read says it: a flash read, an EEPROM read (*Read 512 bytes in 0:07*), a
+cluster read, and a flash + EEPROM backup, whose one line covers both
+(*Read 512 KB flash + EEPROM in 3:05*). Your choices:
 
-- **Add to <project>** (only when a project tab is in front): as a new branch
-  of a set of the same kind, or else a new set.
+- **Add new binary to project** (only when a project tab is in front): the
+  read becomes a binary of its own in that project, with the read as its
+  original (a new set, or a new branch of a set of the same kind).
+- **Add as a new version** and **Add as a branch** (only when the project in
+  front already holds a binary of the same control unit type): the read goes
+  into that binary's history instead of starting a new one. *New version*
+  puts it on top of the latest version of the binary's branch; *Add as a
+  branch* forks a new branch (*Read <date>*) from that latest version and
+  holds the read as its first version. With one such binary each is a plain
+  button (its tooltip names the binary); with several, each has a drop-down
+  menu listing them -- the one in front first -- with how many bytes the read
+  differs from its latest version and whether the software is the same.
+  A binary qualifies when the read is recognised as its control unit type
+  and has the same layout and sizes -- the same test as **Insert a file as a
+  version** ([Projects](../projects.md)); a read of another software is not
+  offered, and neither is a binary of unknown type. When neither button
+  qualifies, they are not shown. A read identical to the latest version is
+  refused (there is nothing to add) and the question comes back; a *new
+  version* is also refused while the binary's tab has unsaved changes -- save
+  them, or add the read as a branch.
 - **New project** (**Open as a new project** when no project is open): it
   opens as a new, untitled project tab, named after what was read --
   control unit, part number and software (*EDC16 03G906016GC P475AAXQ*,
@@ -72,7 +96,7 @@ only in an `.ovt`.
 | **ZF6HP** — 6HP28 (UDS) | The 512 KB calibration window, in a 2 MB image at its flash address, 0xFF below it (see [Transmissions](transmissions.md#6hp28-uds)) |
 | **Aisin TRx** | The whole 1 MB flash |
 | **Cluster** | Experimental read of the cluster flash |
-| **Cluster (VDO K-line)** | The 2 KB EEPROM, with what the cluster reported (ROM version, coding) |
+| **Cluster (VDO K-line)** | The EEPROM at the cluster's own size (512 bytes to 2 KB), with what the cluster reported (ROM version, coding) |
 | **ABS** | The flash dump |
 
 A read is in the crash-recovery store as soon as it opens, before it is
@@ -90,8 +114,7 @@ logs** of the Cluster and ABS debug option are always files.
 
 ## Reading over CAN
 
-- The CAN bit rate next to **Transport** should stay at **500000 bit/s** for
-  the engine and transmission units.
+- The CAN bit rate is 500000 bit/s for the engine and transmission units.
 - The speed box is greyed out: the unit sets the pace on CAN.
 - EDC16 reads over CAN are made in 64 KB pieces; that is normal.
 

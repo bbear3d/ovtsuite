@@ -303,3 +303,32 @@ def test_w2_w3_are_not_sent_to_the_firmware_on_a_k_line_channel():
     ch.set_config(W4=0x1E)
     assert fw.sent[-1] == b"ats%d %d %d\r\n" % (J.ISO9141, J.W4, 0x1E)
     dev.close()
+
+
+def test_read_ahead_collects_in_the_background_and_hands_the_pipe_back():
+    import threading
+    import time as _t
+    from ovtsuite.flash import gilpace
+    import sys
+
+    class T:
+        def __init__(self):
+            self.chunks = [b"ab", b"cd"]
+            self.n = 0
+
+        def read(self, timeout_ms):
+            if self.chunks:
+                return self.chunks.pop(0)
+            _t.sleep(timeout_ms / 1000.0)
+            return b""
+
+    before = sys.getswitchinterval()
+    ra = OP.ReadAhead(T(), timeout_ms=20)
+    got = b""
+    deadline = _t.monotonic() + 2
+    while len(got) < 4 and _t.monotonic() < deadline:
+        got += ra.read(50)
+    assert got == b"abcd"
+    assert sys.getswitchinterval() <= gilpace.INTERVAL_S      # short while the reader runs
+    ra.stop()
+    assert sys.getswitchinterval() == before                  # and put back when it stops

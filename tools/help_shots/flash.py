@@ -78,28 +78,28 @@ def _example_port(d, kind):
     d._port_changed()
 
 
-@shot("flash-dialog", FOLDER, size=(820, 300),
+@shot("flash-dialog", FOLDER, size=(920, 300),
       what="ECU read / write with an EDC15 file open, K-line and an FTDI cable")
 def flash_dialog(ctx):
     w = ctx.main_window(ctx.ref("edc15_bd"))
     return _flash_dialog(ctx, w, "EDC15", "kline", "ftdi")
 
 
-@shot("flash-standalone", FOLDER, size=(840, 335),
+@shot("flash-standalone", FOLDER, size=(920, 335),
       what="The OVT Flasher (no main window): the File row and Help / About")
 def flash_standalone(ctx):
     return _flash_dialog(ctx, None, "EDC15", "kline", "ftdi", standalone=True,
                          project=ctx.project(ctx.ref("edc15_bd")))
 
 
-@shot("flash-edc15", FOLDER, size=(820, 340),
+@shot("flash-edc15", FOLDER, size=(920, 340),
       what="EDC15 selected, Advanced expanded (boot mode, internal ROM)")
 def flash_edc15(ctx):
     w = ctx.main_window(ctx.ref("edc15_bd"))
     return _flash_dialog(ctx, w, "EDC15", "kline", "ftdi", advanced=True)
 
 
-@shot("flash-edc16", FOLDER, size=(820, 440),
+@shot("flash-edc16", FOLDER, size=(920, 440),
       what="EDC16 with a file open: the Blocks row, the block write and full "
            "read, Advanced expanded (the diagnostic probes and the GPT test)")
 def flash_edc16(ctx):
@@ -107,7 +107,7 @@ def flash_edc16(ctx):
     return _flash_dialog(ctx, w, "EDC16", "kline", "ftdi", advanced=True)
 
 
-@shot("readme-flash", "../docs", size=(820, 300),
+@shot("readme-flash", "../docs", size=(920, 300),
       what="README: EDC16 with a file open, Advanced closed, and the head-unit "
            "controls hidden (that feature is not released yet)")
 def readme_flash(ctx):
@@ -121,33 +121,33 @@ def readme_flash(ctx):
     return d
 
 
-@shot("flash-zf6hp", FOLDER, size=(820, 300),
+@shot("flash-zf6hp", FOLDER, size=(920, 300),
       what="ZF6HP with a 6HP19 file open: TP 2.0, Force full write")
 def flash_zf6hp(ctx):
     w = ctx.main_window(ctx.ref("zf6hp19"))
     return _flash_dialog(ctx, w, "ZF6HP", "can", "openport")
 
 
-@shot("flash-zf6hp-uds", FOLDER, size=(820, 330),
+@shot("flash-zf6hp-uds", FOLDER, size=(920, 330),
       what="ZF6HP with a 6HP28 file open: UDS, Calibration only")
 def flash_zf6hp_uds(ctx):
     return _flash_dialog(ctx, None, "ZF6HP", "can", "openport", primary=zf6hp28_file())
 
 
-@shot("flash-zf6hp-transport", FOLDER, size=(820, 330),
+@shot("flash-zf6hp-transport", FOLDER, size=(920, 330),
       what="ZF6HP with Advanced open: the Transport override (Automatic)")
 def flash_zf6hp_transport(ctx):
     w = ctx.main_window(ctx.ref("zf6hp19"))
     return _flash_dialog(ctx, w, "ZF6HP", "can", "openport", advanced=True)
 
 
-@shot("flash-climatronic", FOLDER, size=(820, 270),
+@shot("flash-climatronic", FOLDER, size=(920, 270),
       what="Climatronic: write only (no OBD read)")
 def flash_climatronic(ctx):
     return _flash_dialog(ctx, None, "Climatronic", "can", "openport")
 
 
-@shot("flash-vdo", FOLDER, size=(820, 280),
+@shot("flash-vdo", FOLDER, size=(920, 280),
       what="The VDO K-line cluster entry with a cluster EEPROM open")
 def flash_vdo(ctx):
     w = ctx.main_window(ctx.ref("vdo_vwk501"))

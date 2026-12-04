@@ -10,7 +10,7 @@
         write app-manifest.json (+ .sig) into the built app folder: the
         SHA-256 of every file the installer ships (not modules\\)
 
-    python tools/app_release.py archive DIST_DIR [--to Reference/AppReleases]
+    python tools/app_release.py archive DIST_DIR [--to private reference data]
         keep the build's manifest as <to>/<version>/app-manifest.json (the
         version's last build) and under <to>/<version>/builds/<time>/ (every
         build, so the one that was published can be found later)
@@ -31,7 +31,7 @@
         list the archive: each version's builds and which one was released
 
     python tools/app_release.py delta --to DIST_DIR --out dist
-            [--from VERSION_OR_PATH]... [--archive Reference/AppReleases]
+            [--from VERSION_OR_PATH]... [--archive private reference data]
             [--unsigned]
         OVTSuite-Update-<from>-to-<to>.zip for each --from (an archived
         version, or a manifest file or folder); without --from, from the

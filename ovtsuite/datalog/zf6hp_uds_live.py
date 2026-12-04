@@ -7,7 +7,7 @@
 
 The 6HP28 does **not** serve the ``readDataByLocalIdentifier (0x21)`` measuring
 blocks the 6HP19 logger reads, and it does not answer TP 2.0 at all: in the
-car's own diagnostic session (``Reference/Logs/VCDS-UDS-Trans.log``) ten TP 2.0
+car's own diagnostic session (private reference data) ten TP 2.0
 channel requests to the transmission (0x02) go unanswered and the tester then
 talks UDS over ISO-TP, **0x7E1 -> 0x7E9, routed by the gateway** -- the same
 route the flasher uses (``flash.zf6hp_uds``).  This module uses that transport:
@@ -118,7 +118,7 @@ OBD_DIDS: Dict[int, Tuple[str, str, int, Callable[[bytes], float]]] = {
 }
 
 #: DIDs identified from the car's own diagnostic session
-#: (Reference/Logs/VCDS-UDS-Trans.log, 2026-10-06): the tester adds one DID to
+#: (private reference data, 2026-10-06): the tester adds one DID to
 #: its poll loop per measuring value ticked, in list order, so the final
 #: 12-request cycle lines up one-to-one with the 12 values ticked.  Lengths are
 #: the response lengths on the car (and agree with the DID table where it fixes

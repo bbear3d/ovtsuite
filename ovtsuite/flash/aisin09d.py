@@ -21,7 +21,7 @@ write-capture proved transferData is PLAINTEXT (no cipher), the in-image
 checksum at 0x203AC is SOLVED (:func:`compute_checksum` -- an additive BE32
 word-sum over [0x2000,0xDFFFF] that must total K=0x000AA804), and the exact
 0x34/0x31/0x36/0x37 framing + 0xC5 verify are reproduced VERBATIM from the real
-tool's capture (Reference/Logs/ecu-sim-20261007-231906.log). It is validated
+tool's capture (private reference data). It is validated
 against ``trx_sim``; a real-TCU bench confirmation is still wanted (the sim can't
 exercise a real erase time or a programming-session channel drop), so the GUI
 keeps 09D read-only until Bear confirms on the bench -- call
@@ -74,7 +74,7 @@ SESSION_PROGRAMMING = 0x85        # write session (captured "10 85")
 IDENT_PN = 0x9B                    # readEcuIdentification localId -> spare-part number
 
 # ---- write-sequence constants, taken VERBATIM from the real tool's captured
-# write of 09D927750HN_WRITETEST against the sim (Reference/Logs/
+# write of 09D927750HN_WRITETEST against the sim (private reference data
 # ecu-sim-20261007-231906.log). These are content-INDEPENDENT (the cal region
 # and erase range are fixed for the 09D), so they are reproduced as captured:
 ROUTINE_ERASE = 0xC4              # startRoutine local id: erase flash
@@ -558,7 +558,7 @@ class Aisin09dFlash:
     def write_image(self, image: bytes, on_percent=None, on_stage=None,
                     is_stop=None, force_full: bool = False):
         """Flash a full 09D calibration image, reproducing the real tool's
-        captured write sequence (Reference/Logs/ecu-sim-20261007-231906.log):
+        captured write sequence (private reference data):
 
             10 85                 programmingSession
             (reopen TP2.0 channel -- the ECU may drop it entering 0x85)

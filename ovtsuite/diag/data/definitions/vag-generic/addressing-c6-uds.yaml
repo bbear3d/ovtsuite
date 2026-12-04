@@ -9,4 +9,4 @@ modules:
     isotp: { request: 0x715, response: 0x77F, functional: 0x7DF }
     generations: [C6]
     source: capture
-    note: "C6 airbag 4F0910655x answers UDS 22 F1 xx on 0x715<-0x77F (Reference/Logs/VCDS-Autoscan.log); response = request + 0x6A."
+    note: "C6 airbag 4F0910655x answers UDS 22 F1 xx on 0x715<-0x77F (private reference data); response = request + 0x6A."

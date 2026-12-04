@@ -37,12 +37,15 @@ either.  The USB layer is a two-method transport (``write`` / ``read``) so
 tests drive the parser without hardware.
 """
 import sys
+import threading
 import time
 from collections import deque
 from typing import Deque, List, Optional
 
+from . import gilpace
 from . import j2534 as J
 from . import libusb_dll
+from .usbscan import one_at_a_time
 
 libusb_dll.prepare()          # PyUSB loads the bundled libusb (Windows) or the one libusb_locate finds (macOS/Linux)
 
@@ -213,6 +216,7 @@ def describe_configuration(cfg, util) -> str:
     return "; ".join(parts) or "no interfaces"
 
 
+@one_at_a_time
 def explain_absence() -> str:
     """Why :func:`find_devices` found nothing, in words a user can act on --
     "" when an OpenPort is on the bus. find_devices() swallows every error so
@@ -257,6 +261,7 @@ def _openable(dev) -> bool:
     return True
 
 
+@one_at_a_time
 def find_devices() -> List[str]:
     """Labels of the OpenPorts currently on USB (empty without pyusb)."""
     try:
@@ -428,6 +433,63 @@ class OpenPortChannel:
             self.dev._cmd(b"atc%d\r\n" % self.id)
         finally:
             self.id = None
+            self.dev._stop_ahead()
+
+
+class ReadAhead:
+    """Reads the device's bulk-in pipe from a thread of its own, with long timeouts.
+
+    A CAN channel is polled in 1 ms steps (TP 2.0 polls constantly), and a bulk read that
+    times out is *cancelled* -- which, when a frame arrives in the same instant, loses the
+    frame. Over a long TP 2.0 upload that is several lost frames, the message is then
+    reassembled short, and the read fails (macOS, both libusb and the Openport firmware).
+    Here the pipe always has a 100 ms read pending, so a cancelled read is the rare case
+    of an idle bus; :meth:`read` just takes what the thread has collected."""
+
+    def __init__(self, transport, timeout_ms: int = 100):
+        self._t = transport
+        self._timeout = timeout_ms
+        self._buf = bytearray()
+        self._cv = threading.Condition()
+        self._stop = False
+        self.error = None
+        self._thread = threading.Thread(target=self._run, name="openport-read", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        gilpace.acquire()
+        try:
+            while not self._stop:
+                try:
+                    data = self._t.read(self._timeout)
+                except Exception as ex:             # noqa: BLE001 - reported by the next read
+                    with self._cv:
+                        self.error = ex
+                        self._cv.notify_all()
+                    return
+                if data:
+                    with self._cv:
+                        self._buf += data
+                        self._cv.notify_all()
+        finally:
+            gilpace.release()
+
+    def read(self, timeout_ms: int) -> bytes:
+        with self._cv:
+            if not self._buf and self.error is None and timeout_ms > 0:
+                self._cv.wait(timeout_ms / 1000.0)
+            if not self._buf and self.error is not None:
+                raise OpenPortError("USB read failed: %s" % self.error)
+            data, self._buf = bytes(self._buf), bytearray()
+        return data
+
+    def stop(self):
+        """Stop the thread; returns what it had collected but nobody had read."""
+        self._stop = True
+        self._thread.join(self._timeout / 1000.0 + 1.0)
+        with self._cv:
+            data, self._buf = bytes(self._buf), bytearray()
+        return data
 
 
 # ---------------------------------------------------------------- device
@@ -441,6 +503,7 @@ class OpenPort:
         self._partial = {}                          # chan -> [rx_status, ts, bytearray]
         self.firmware = ""
         self.channels: List[OpenPortChannel] = []
+        self._ahead: Optional[ReadAhead] = None     # while a CAN channel is open
         line = self._cmd(b"\r\n\r\nati\r\n", "ari", timeout_ms=2000)
         self.firmware = line[4:].strip()
         self._cmd(b"ata\r\n", timeout_ms=2000)
@@ -462,11 +525,24 @@ class OpenPort:
 
     def _pump(self, timeout_ms: int) -> bool:
         """One bulk read into the stream; False on timeout."""
-        data = self.t.read(timeout_ms)
+        data = self._ahead.read(timeout_ms) if self._ahead is not None else self.t.read(timeout_ms)
         if not data:
             return False
         self._stream.feed(data)
         return True
+
+    def _start_ahead(self):
+        if self._ahead is None and hasattr(self.t, "ep_in"):    # the USB transport only
+            self._ahead = ReadAhead(self.t)
+
+    def _stop_ahead(self):
+        """Hand the pipe back to the caller's own reads once no CAN channel is open."""
+        if self._ahead is not None and not any(
+                c.id is not None and c.protocol == J.CAN for c in self.channels):
+            ahead, self._ahead = self._ahead, None
+            rest = ahead.stop()
+            if rest:
+                self._stream.feed(rest)
 
     def _cmd(self, data: bytes, expect: str = "aro", timeout_ms: int = 2000) -> str:
         """Send and wait for the ``expect`` reply line (``are`` raises).
@@ -586,6 +662,8 @@ class OpenPort:
         self._cmd(b"ato%d %d %d 0\r\n" % (protocol, flags, baud))
         ch = OpenPortChannel(self, protocol, flags)
         self.channels.append(ch)
+        if protocol == J.CAN:
+            self._start_ahead()
         return ch
 
     def battery_voltage(self) -> Optional[float]:
@@ -606,6 +684,7 @@ class OpenPort:
                 except OpenPortError:
                     pass
         self.channels = []
+        self._stop_ahead()
         try:
             self._send(b"atz\r\n")
         except Exception:

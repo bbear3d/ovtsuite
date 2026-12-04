@@ -6,7 +6,7 @@
 """OVT Diag P2: the VAG KWP2000 function set (routine family B8/B9/BA/BB,
 the 0x9A coding/login record, security access, freeze frames) through
 ModuleSession, over a scripted KWP2000 module behind the TP 2.0 mock. The
-wire forms are the ones KWHack's captures established."""
+wire forms are the ones the captures established."""
 import os
 import sys
 

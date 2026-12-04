@@ -17,6 +17,11 @@ the gearbox fault-code window instead, which works differently — see
 [ZF 6HP fault codes](../modules/zf6hp/fault-codes.md) and
 [ZF 8HP fault codes](../modules/zf8hp/fault-codes.md).
 
+The menu item is shown only for those files, and only when the file's fault
+table can be read. For any other file (a VDO cluster, an EDC17, a ZF 5HP, an
+Aisin gearbox, a Climatronic or an EEPROM file) it is not in the Tools menu,
+because there is no fault-code table to edit.
+
 ![The DTC / Fault-Path editor on an EDC16 file, filtered to EGR, with one code switched off and the comparison below](../images/tools-dtc.png)
 
 > Switching a code off stops the ECU storing it and reacting to it. It does

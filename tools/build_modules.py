@@ -658,7 +658,7 @@ def main(argv=None):
     s.add_argument("--unsigned", action="store_true")
     s.add_argument("--no-check", action="store_true")
     s.add_argument("--archive", help="keep a copy of each new package version here "
-                   "(e.g. Reference/ModuleReleases) for the compatibility test")
+                   "(e.g. private reference data) for the compatibility test")
     s.set_defaults(fn=cmd_packages)
     s = sub.add_parser("freeze-key")
     s.add_argument("--mode", default="")

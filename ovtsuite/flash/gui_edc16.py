@@ -16,6 +16,7 @@ import datetime
 
 from PySide6 import QtWidgets
 
+from . import detect_override as _override
 from . import edc16_blocks as B
 
 #: Show the research probes (Advanced). They answered their questions while
@@ -219,7 +220,9 @@ def _prepare_write(dlg, warn, ask):
             "holds it; tick Force full write to rewrite regardless.")
     if not ask("Write full — ARM",
                "DESTRUCTIVE: this ERASES and REPROGRAMS these blocks: %s." % labels
-               + boot + skip + "\n\nA failed or interrupted erase/write can leave the "
+               + boot + skip
+               + _override.confirm_note(dlg._detect_overridden())
+               + "\n\nA failed or interrupted erase/write can leave the "
                "ECU unbootable -- recover via BDM.\n\nProceed with the armed write?"):
         return None
     return opts
@@ -228,7 +231,6 @@ def _prepare_write(dlg, warn, ask):
 # ------------------------------------------------------------ worker thread
 def run(worker, flash, allow_fast, fast_init_prime):
     """Run EDC16 ``worker._op`` on ``flash``; returns the result to hand back."""
-    from . import edc16_probes as P
     from . import edc16_read, edc16_write
     op, opts = worker._op, worker._edc16 or {}
     stage, stop = worker.stage.emit, worker._stop.is_set
@@ -245,6 +247,9 @@ def run(worker, flash, allow_fast, fast_init_prime):
                                      **common)
         out["blocks"] = list(opts["blocks"])
         return out
+    # the research probes (RESEARCH_TOOLS, off): a private module, so only
+    # imported when one of them is asked for
+    from . import edc16_probes as P
     if op == "boot_read_probe":
         return P.boot_read_probe(flash, **common)
     if op == "checksum_range_probe":
@@ -328,8 +333,8 @@ def _done_read(dlg, res, info):
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     # into a project, like every read (external + MPC as one set); the flasher
     # closes first so the prompt is not left behind it
-    dlg._hand_over(dlg._window.load_from_image, container.to_bytes(),
-                   "edc16-full-%s" % stamp)
+    dlg._hand_over(dlg._read_loader(container.to_bytes(),
+                                    "edc16-full-%s" % stamp))
 
 
 def _mark(v):

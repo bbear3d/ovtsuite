@@ -14,7 +14,7 @@ column. The measurement name is taken, in order of trust, from
    ESB -> signal catalogue, via :class:`~ovtsuite.datalog.channels.ChannelNamer`,
    which is what makes a plain VCDS "Group 011 / Field 3" column resolvable,
 3. an A2L-shaped symbol in parentheses in the column label, the way OVT-Suite
-   and KWHack label their own logs ("Engine speed (Eng_nAvrg)").
+   labels its own logs ("Engine speed (Eng_nAvrg)").
 
 The same tables drive the logging presets: a recipe names the roles an
 analysis needs, and :func:`plan_groups` picks the fewest measuring blocks in

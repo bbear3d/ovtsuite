@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The VAG KWP2000 function set over the suite's KWP2000 dialog, in the
 wire forms Bear's K-line captures of a workshop tool against an EDC16
-(038997016T) established, as KWHack implements them
+(038997016T) established, as implemented here
 (``docs/KWP2000-Sniffing.md``, ``Tester.Kwp2000Diag.cs``):
 
 * adaptation, actuator tests and basic settings all run through
@@ -23,7 +23,7 @@ wire forms Bear's K-line captures of a workshop tool against an EDC16
   (formula, A, B) cell stream the measuring blocks use, closed by
   ``04 <dtc>``;
 * the C6 body modules and the gateway (Bear's autoscan capture,
-  ``Reference/Logs/VCDS-Autoscan.log``) refuse ``1A 9B`` and serve their
+  private reference data) refuse ``1A 9B`` and serve their
   identification as data identifiers: ``22 F1 87`` part number, ``F1 89``
   software version, ``F1 91`` hardware part number, ``F1 A3`` hardware
   version, ``F1 97`` system name, ``F1 A5`` the 6-byte workshop field,

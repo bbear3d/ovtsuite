@@ -49,6 +49,7 @@ from .tiers import TIER_NAMES, tier_name
 from . import catalogue as _catalogue
 from .groups import GROUP_HELP as _GROUP_HELP, ADVANCED as _ADVANCED_GROUPS
 from .groups import is_advanced as _is_advanced
+from .platforms.vdo import AUDI_CLUSTER_NAME as _AUDI_CLUSTER_NAME
 from .model import Entity
 from .transfer import build_overlay
 from .diff import same_extent as _same_extent, cells_differ as _cells_differ
@@ -4527,7 +4528,7 @@ if HAVE_QT:
 
         Lists the bundled patches -- the ones for THIS cluster's exact ROM
         build first, the rest greyed with the reason -- each with its author's
-        credit, licence and source; loads a KWHack ``.patch`` file or a raw
+        credit, licence and source; loads a text ``.patch`` file or a raw
         ``.bin`` block from disk; and applies the chosen one to the open
         EEPROM as one undoable edit. Writing it to the car is the cluster
         Write in the read/write dialog (only the changed blocks are sent)."""
@@ -4606,7 +4607,7 @@ if HAVE_QT:
             row.addWidget(self.all_chk)
             row.addStretch(1)
             load = QtWidgets.QPushButton("Load patch file...")
-            load.setToolTip("A KWHack .patch file, or a raw .bin patch block "
+            load.setToolTip("A text .patch file, or a raw .bin patch block "
                             "(as kw1281test LoadEeprom takes)")
             load.clicked.connect(self._load_file)
             row.addWidget(load)
@@ -7160,6 +7161,21 @@ if HAVE_QT:
                     self, "%s: notes on this file"
                     % platform_badge(self.primary.platform)[1],
                     self.primary.load_note)
+            if getattr(self.primary, "_c5_chip_read", False):
+                # Remembered across sessions: Export's and the rekey tool's
+                # default byte order for a C5-family EEPROM chip file is the
+                # one the EEPROM reader that made THIS read used, not
+                # whatever byte order this particular file happens to be in
+                # (another reader may have made it, e.g. one of its own
+                # samples) -- see gui_project.c5_default_byte_order().
+                QtCore.QSettings(*branding.QSETTINGS).setValue(
+                    "vdo/c5_byte_order", self.primary._c5_mask["flag"])
+                if getattr(self.primary, "support", "") == "full":
+                    # a stream found earlier for this mask (Tools > Decode
+                    # odometer...)
+                    from .vdo import gui_c5 as _gui_c5
+                    if _gui_c5.apply_remembered(self.primary):
+                        self.model.refresh()
             if getattr(self.primary, "frf_warning", None):
                 self.statusBar().showMessage(self.primary.frf_warning, 12000)
             return True
@@ -7706,6 +7722,12 @@ if HAVE_QT:
             8HP fault through its own diagnosis-on bit)."""
             if self.primary is None:
                 return
+            from . import toolrel as _toolrel
+            if not _toolrel.has_dtc(self.primary):
+                QtWidgets.QMessageBox.information(
+                    self, "Fault codes",
+                    "This file has no fault-code table to edit.")
+                return
             if getattr(self.primary, "platform", "") in ("zf6hp", "zf8hp"):
                 from .gui_tcu_dtc import open_for as _tcu_dtc
                 self.open_tool("dtc", lambda: _tcu_dtc(
@@ -7886,6 +7908,12 @@ if HAVE_QT:
                     % self.primary.vdo_definition.family)
                 return
             self.open_tool("sweep", lambda: SweepDialog(self.primary, self))
+
+        def open_c5_rekey(self):
+            """Tools > Encrypt/Decrypt...: the Audi C5-family cluster
+            cipher dialog (:mod:`ovtsuite.vdo.gui_c5_rekey`)."""
+            from .vdo import gui_c5_rekey
+            return gui_c5_rekey.open_dialog(self)
 
         # -- ZF 6HP Z display mode -------------------------------------
         def _sync_zmode(self):
@@ -8137,7 +8165,7 @@ if HAVE_QT:
             """Open a flash+EEPROM pair (an ECU full backup, saved as .edc15):
             the flash becomes the editable primary, the EEPROM is held for
             the EEPROM editor and goes into the .edc15 when it is saved. (An
-            old KWHack .edc15bak is imported into a project instead.)"""
+            old .edc15bak is imported into a project instead.)"""
             name = _os.path.basename(path) if path else \
                 "ECU-backup-%s" % __import__("datetime").datetime.now().strftime("%H%M%S")
             self._defer_info = True
@@ -8193,7 +8221,7 @@ if HAVE_QT:
         def export_dim_mpc(self):
             """Write the loaded .dim's internal flash out as the plain,
             uncompressed 0x81000 (516 KB) .mpc image -- the same form the
-            Reference/Binaries KN.MPC samples and ``ovtsuite checksum`` use,
+            private reference data KN.MPC samples and ``ovtsuite checksum`` use,
             and what ``ovtsuite dim-extract-mpc`` writes by default (see
             ovtsuite/dim.py / docs/CONTAINERS.md)."""
             from .recent import get_last_dir, set_last_dir
@@ -9493,18 +9521,19 @@ if HAVE_QT:
             ws.adopt_primary(session, path)
             return ws
 
-        def load_from_image(self, data, name):
+        def load_from_image(self, data, name, took=None):
             """A read from a module: straight into a project -- the active
             tab's, if the user says so, else a new untitled one -- with the
-            read as its original. Never replaces anything already open."""
-            return _gp.open_read(self, data, name) is not None
+            read as its original. Never replaces anything already open.
+            ``took``: seconds the read took (said in the prompt)."""
+            return _gp.open_read(self, data, name, took=took) is not None
 
-        def load_backup(self, flash, eeprom, path=None, name=None):
+        def load_backup(self, flash, eeprom, path=None, name=None, took=None):
             """A flash + EEPROM pair: a full-backup read (into a project, as
             one read), or a .edc15 full backup opened from disk (a tab)."""
             if path is None:
                 return _gp.open_read(self, flash, name or "ECU-backup",
-                                     eeprom=eeprom) is not None
+                                     eeprom=eeprom, took=took) is not None
             if path:
                 there = self.find_open(path)
                 if there is not None:
@@ -9746,6 +9775,16 @@ if HAVE_QT:
                       needs_file=True).setToolTip(
                 "A plain image of one part of the set -- flash, MPC or EEPROM "
                 "-- as last saved")
+            self._act(x, "EEPROM, encrypted (.bin)...",
+                      lambda: _gp.export_c5_encrypted(cw()), needs_file=True,
+                      enabled_when=lambda: getattr(
+                          cw().primary, "_c5_mask", None) is not None
+                      ).setToolTip(
+                "The data of this " + _AUDI_CLUSTER_NAME + ", re-enciphered as its "
+                "EEPROM chip stores it -- for writing with a chip "
+                "programmer. Needs the key this file was opened with (a "
+                "raw EEPROM chip read); for any other file, or for a "
+                "DIFFERENT cluster, use Tools > Encrypt/Decrypt... instead")
             self._act(x, "EEPROM (.bin)...", self._on_ws("export_stored_eeprom"),
                       needs_file=True,
                       enabled_when=lambda: cw().stored_eeprom() is not None
@@ -9895,8 +9934,13 @@ if HAVE_QT:
             # (and a definition for this binary); the hex editor, checksums,
             # flasher, logger, sniffer and simulator never do.
             full = lambda: getattr(cw().primary, "support", "full") == "full"  # noqa: E731
+            from . import toolrel as _tr_dtc
+            # only where there is a fault-code table to edit (an EDC15/EDC16
+            # engine file, a ZF 6HP/8HP): not a VDO cluster, EDC17, ZF 5HP...
             self._act(tools, "DTC / Fault-Path editor...", self._on_ws("open_dtc"),
-                      "Ctrl+D", needs_file=True, enabled_when=full)
+                      "Ctrl+D", needs_file=True,
+                      enabled_when=lambda: full() and _tr_dtc.has_dtc(
+                          getattr(cw(), "primary", None)))
             def _msb_ok():
                 # only binaries that carry measuring-block definitions (EDC15
                 # xcwK / EDC16 group map); a ZF, Aisin or VDO file has none
@@ -10051,7 +10095,7 @@ if HAVE_QT:
                 return available(p)
             self._act(tools, "Tune from logs...", self._on_ws("open_logtune"),
                       needs_file=True, enabled_when=_logtune_ok)
-            self._act(tools, "Bus sniffer (J2534)...", self.open_sniffer)
+            self._act(tools, "Bus sniffer...", self.open_sniffer)
             self._act(tools, "ECU simulator (bench)...", self.open_simulator)
             self._act(tools, "Converter (definitions, values and binaries)...",
                       self.open_converter)
@@ -10295,9 +10339,9 @@ if HAVE_QT:
             says so. False = save it as a file instead."""
             return _gp.keep_attachment(self, filename, data, what)
 
-        def load_eeprom_read(self, data, name):
+        def load_eeprom_read(self, data, name, took=None):
             """FlashDialog: an EEPROM read, into a project."""
-            return _gp.open_eeprom_read(self, data, name) is not None
+            return _gp.open_eeprom_read(self, data, name, took=took) is not None
 
         # -- closing and reopening ----------------------------------------
         def close_discarding(self):

@@ -53,6 +53,9 @@ class Option:
     restart: bool = False
     #: the module (id) the option is for: shown only while it is installed
     module: str = ""
+    #: a "bool" whose risk is explained, and confirmed, when it is ticked
+    #: in the Options dialog (not when it is loaded or reset)
+    warning: str = ""
 
 
 GENERAL = "General"
@@ -240,6 +243,15 @@ OPTIONS: Tuple[Option, ...] = (
            "How many full files (.1, .2 ...) are kept; the oldest is deleted "
            "when a new one is started. 0: a full file is just emptied.",
            minimum=0, maximum=20),
+    Option("flash/override_detect", False,
+           "Override binary detection (expert use only)", FLASHER,
+           help="Lets a write go ahead on a file the flasher does not recognise "
+           "as an image for that unit, for any unit that can be written. Off "
+           "unless you turn it on.",
+           warning="Expert use only.\n\nWith this on, the flasher no longer checks "
+           "that the file you write is an image for the control unit; an "
+           "unrecognised file is written as it is, checksums included. A wrong "
+           "file can brick the unit.\n\nTurn it on anyway?"),
     # -- Appearance ----------------------------------------------------------
     Option("ui/theme", "system", "Theme", APPEARANCE, "choice",
            "System follows Windows' light or dark app mode.",

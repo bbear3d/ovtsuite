@@ -130,7 +130,7 @@ def test_without_a_project_the_prompt_offers_new_or_export(win, monkeypatch):
     from ovtsuite import gui_project as gp
     asked = _answer(monkeypatch, "Open as a new project")
     assert win.load_from_image(READ, "read")
-    assert not any(t.startswith("Add to") for t in asked[0])
+    assert not any(t == "Add new binary to project" for t in asked[0])
     assert "Export to file..." in asked[0]
     assert len(gp.docs(win)) == 1
 
@@ -176,9 +176,9 @@ def test_with_a_project_in_front_add_is_offered(win, monkeypatch):
     from ovtsuite import gui_project as gp
     _answer(monkeypatch, "Open as a new project")
     assert win.load_from_image(READ, "read")
-    asked = _answer(monkeypatch, "Add to %s" % gp.docs(win)[0].title)
+    asked = _answer(monkeypatch, "Add new binary to project")
     assert win.load_from_image(READ[::-1], "read 2")
-    assert any(t.startswith("Add to") for t in asked[0])
+    assert any(t == "Add new binary to project" for t in asked[0])
     assert len(gp.docs(win)) == 1
     s = gp.docs(win)[0].project.sets
     assert sum(len(x.branches) for x in s) == 2

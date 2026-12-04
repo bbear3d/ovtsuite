@@ -448,16 +448,16 @@ def _sample():
     return log
 
 
-def test_kwhack_layout_roundtrip_and_marker():
+def test_native_layout_roundtrip_and_marker():
     log = _sample()
     d = tempfile.mkdtemp()
     p = os.path.join(d, "k.csv")
-    L.write_kwhack(p, log)
+    L.write_native(p, log)
     txt = open(p).read().splitlines()
     assert txt[0] == "# Cells: 1.1,11.2"
     assert txt[1].startswith("Timestamp,Engine Speed")
     back = L.load(p)
-    assert back.layout == "kwhack"
+    assert back.layout == "native"
     assert [c.key for c in back.channels] == [(1, 0), (11, 1)]
     assert back.values[3] == [1100.0, 1030.0]
     assert back.channels[1].unit == "mbar"

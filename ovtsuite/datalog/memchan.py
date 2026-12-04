@@ -19,7 +19,7 @@ one. Either the TCU never asks on a downshift, or it does and the ECU drops it
 because AST is switched off -- and the only signal that tells those apart is
 ``FrmMng_nDesAST``, which is address-read only.
 
-Addresses and types come from ``Reference/A2L/BPW.a2l``, the P475 family's own
+Addresses and types come from private reference data, the P475 family's own
 source, not from an inferred delta off another family's A2L. (That delta --
 AB + 0x482E -- was tried and is wrong by 2 to 4 bytes on most symbols, which
 reads as plausible nonsense rather than as an error.)

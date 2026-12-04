@@ -2,7 +2,7 @@
 # it: every row below is one record of the gateway's installation list
 # (``22 04 A1`` -> ``<addr> <TP 2.0 dest> <status> <bus>``), read from Bear's
 # A6 C6 in his own sniffer capture of a workshop-tool autoscan
-# (Reference/Logs/VCDS-Autoscan.log, 2026-09-20). The TP 2.0 dest is therefore
+# (private reference data, 2026-09-20). The TP 2.0 dest is therefore
 # a fact of this platform's gateway, whether or not that module was fitted to
 # that car; "bus" is the list's bus byte (00 drive CAN, 01 comfort CAN, 04
 # infotainment, 03 the instruments' own, 0D the gateway itself) as a word

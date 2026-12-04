@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Data-log model and the two CSV layouts.
 
-Native layout is KWHack's, so logs move between the two tools unchanged::
+The native layout is a plain CSV::
 
     # Cells: 1.1,1.2,11.1
     Timestamp,Engine speed (Eng_nAvrg),Injected quantity (InjCtl_qSetUnBal),...
@@ -91,7 +91,7 @@ class DataLog:
     texts: List[List[str]] = field(default_factory=list)                # display strings
     identity: str = ""
     path: str = ""
-    layout: str = "kwhack"              # or "vcds"
+    layout: str = "native"              # or "vcds"
 
     @property
     def rows(self) -> int:
@@ -175,7 +175,7 @@ _LEGACY_UNITS = {"mg/h": "mg/stroke"}
 _BITS_RE = re.compile(r"^[01]{8}(?: [01]{8})*$")
 
 
-# ------------------------------------------------------------ KWHack layout
+# ------------------------------------------------------------ native layout
 def _marker_part(c: Channel) -> str:
     if c.derived:
         # =<name>: worked out from the row's other cells, nothing read
@@ -224,7 +224,7 @@ def parse_marker_line(line: str) -> Optional[List[Channel]]:
     return out
 
 
-class KwhackWriter:
+class NativeWriter:
     """Streams the native layout: marker + header once, then a row per poll."""
 
     def __init__(self, fh, channels: Sequence[Channel]):
@@ -241,9 +241,9 @@ class KwhackWriter:
         self.fh.flush()
 
 
-def write_kwhack(path: str, log: DataLog):
+def write_native(path: str, log: DataLog):
     with open(path, "w", encoding="utf-8", newline="") as fh:
-        w = KwhackWriter(fh, log.channels)
+        w = NativeWriter(fh, log.channels)
         for st, tx in zip(log.stamps, log.texts):
             w.row(st, tx)
 
@@ -257,7 +257,7 @@ def _parse_stamp(s: str) -> Optional[datetime]:
     return None
 
 
-def read_kwhack(path: str) -> DataLog:
+def read_native(path: str) -> DataLog:
     with open(path, "r", encoding="utf-8-sig", newline="") as fh:
         first = fh.readline().rstrip("\r\n")
         channels = parse_marker_line(first)
@@ -267,14 +267,14 @@ def read_kwhack(path: str) -> DataLog:
         else:
             header = next(rdr, [])
         if not header or header[0].strip().lower() != "timestamp":
-            raise ValueError("not a KWHack data log (no Timestamp header)")
+            raise ValueError("not a native data log (no Timestamp header)")
         labels = header[1:]
         if channels is None:
             channels = [Channel(0, i, lbl) for i, lbl in enumerate(labels)]
         for i, lbl in enumerate(labels):
             if i < len(channels):
                 channels[i].label = lbl
-        log = DataLog(channels=channels, path=path, layout="kwhack")
+        log = DataLog(channels=channels, path=path, layout="native")
         for row in rdr:
             if not row or not row[0].strip():
                 continue
@@ -681,18 +681,18 @@ def read_vcds(path: str) -> DataLog:
 
 
 def layout_of(head: str) -> str:
-    """``"kwhack"`` or ``"vcds"`` from the first few KB of a log's text."""
+    """``"native"`` or ``"vcds"`` from the first few KB of a log's text."""
     if head.startswith(_MARKER) or head.lower().startswith("timestamp,"):
-        return "kwhack"
+        return "native"
     if re.search(r"(^|\n)(Marker|Markierung),", head):
         return "vcds"
     if "ADVMB" in head or re.search(r"\bG\d{3},F\d\b", head):
         return "vcds"
-    return "kwhack"
+    return "native"
 
 
 def sniff(data: bytes) -> str:
-    """The layout of a log held as bytes (a project's kept log): ``"vcds"``, ``"kwhack"``,
+    """The layout of a log held as bytes (a project's kept log): ``"vcds"``, ``"native"``,
     or ``""`` when it does not look like either (the file is no data log)."""
     head = bytes(data[:4096]).decode("utf-8-sig", errors="replace")
     lay = layout_of(head)
@@ -707,7 +707,7 @@ def load(path: str) -> DataLog:
         head = fh.read(4096)
     if layout_of(head) == "vcds":
         return read_vcds(path)
-    return read_kwhack(path)
+    return read_native(path)
 
 
 def default_name(identity: str = "", when: Optional[datetime] = None, ext=".csv") -> str:

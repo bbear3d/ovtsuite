@@ -5,6 +5,18 @@
 # are not known is listed without them: OVT Diag probes it by address and
 # offers to record what it finds in the user's local pack. Per-generation
 # tables read from a car's gateway sit beside this file (addressing-c6.yaml).
+#
+# K-line header fields (see ovtsuite/diag/kwp_addr.py). The 5-baud address, the
+# header target byte of the KWP2000 frame and the SAE J2178-1 physical address
+# class are three different namespaces; a header is looked up, never computed
+# from the 5-baud address. ``j2178`` names the class the module most plausibly
+# belongs to (an inference from its function: only 01, 02, 03 and 17 have an
+# observed header); ``kwp_header`` is a confirmed header; ``kwp_header_candidates``
+# are ordered guesses (an address, ``wake`` = the 5-baud address, ``none`` = no
+# address bytes); ``kwp_header_by_keyword`` maps the keyword the module reported
+# to its header. ``kline.scan`` is ``common`` for the rows a default K-line scan
+# visits and ``known`` for the rest (opt-in). Every row that is not bench or
+# capture is ``convention`` -- unverified -- and auto-detection decides.
 kind: addressing
 generations:
   C6:
@@ -19,77 +31,356 @@ generations:
 modules:
   - addr: "01"
     name: Engine
-    kline: { address: 0x01, init: slow }
-    kwp_header: 0x10          # EDC16 answers KWP2000 frames addressed 0x10 (KWHack capture, 038997016T)
+    kline: { address: 0x01, init: slow, scan: common }
+    j2178: engine
+    kwp_source: capture
+    kwp_header: 0x10          # EDC16 answers KWP2000 frames addressed 0x10; its 5-baud address is 0x01
+    kwp_header_by_keyword: { 2031: 0x10, 2027: 0x01 }   # EDC16 (KW 2031) -> 0x10; EDC15 in KWP2000 mode (KW 2027) -> 0x01
     tp20: { dest: 0x01, setup_id: 0x200, listen_id: 0x300 }
     source: capture
-    note: "TP 2.0 dest 0x01 from Scanmatik/VCDS captures (Reference/Logs); K-line header 0x10 from the KWHack EDC16 captures."
+    note: "TP 2.0 dest 0x01 from Scanmatik/VCDS captures (private reference data). K-line header: EDC16 (KW 2031) 0x10 from this suite's K-line captures and kw1281test; EDC15 in KWP2000 mode (KW 2027) uses its own 5-baud address 0x01 (kw1281test Kwp2000Addressing)."
   - addr: "02"
     name: Transmission
-    kline: { address: 0x02, init: slow }
+    kline: { address: 0x02, init: slow, scan: common }
+    j2178: transmission
+    kwp_source: bench
+    kwp_header_candidates: [0x1A, none]
     tp20: { dest: 0x02, setup_id: 0x200, listen_id: 0x300 }
     source: bench
-    note: "dest 0x02 is what the ZF 6HP19/26 and Aisin 09D flash paths use (flash/zf6hp.py, flash/aisin09d.py)."
+    note: "TP 2.0 dest 0x02 is what the ZF 6HP19/26 and Aisin 09D flash paths use (flash/zf6hp.py, flash/aisin09d.py). K-line: the Aisin 09D answered a header with no address bytes and replied from 0x1A; requests addressed to 0x1A are answered, 0x02/0x10/0x20 are not (bench capture noted in flash/aisin09d.py, not re-run with this software)."
   - addr: "03"
     name: ABS / ESP
-    kline: { address: 0x03, init: slow }
+    kline: { address: 0x03, init: slow, scan: common }
+    j2178: brakes
+    kwp_header_candidates: [0x28]
+    kwp_source: community
     tp20: { dest: 0x03 }
     source: bench
-    note: "ESP8 4F0910517AL over TP 2.0 dest 0x03 (flash/abs_esp8.py)."
+    note: "ESP8 4F0910517AL over TP 2.0 dest 0x03 (flash/abs_esp8.py). K-line: an MK60 ABS/ESP woken at 0x03 (KW 2027) ignores requests addressed to 0x03 and answers at 0x28 (two independent reports on kw1281test: PR 225, issue 232); it needs 10 89 before 21 reads. Other ABS families unverified."
+  - addr: "04"
+    name: Steering angle sensor
+    kline: { address: 0x04, init: slow, scan: known }
+    j2178: steering
+    source: convention
+  - addr: "05"
+    name: Access / start authorisation
+    kline: { address: 0x05, init: slow, scan: known }
+    j2178: security
+    source: convention
+  - addr: "06"
+    name: Seat memory, passenger
+    kline: { address: 0x06, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "07"
+    name: Control head, front
+    kline: { address: 0x07, init: slow, scan: known }
+    j2178: driver_info
+    source: convention
   - addr: "08"
     name: HVAC
-    kline: { address: 0x08, init: slow }
+    kline: { address: 0x08, init: slow, scan: common }
+    j2178: climate
     source: convention
-    note: "The C6 Climatronic's TP 2.0 address (0x2C, flash/climatronic.py) is in addressing-c6.yaml with the rest of the gateway's list."
+    note: "The C6 Climatronic's TP 2.0 address (0x2C, flash/climatronic.py) is in addressing-c6.yaml with the rest of the gateway's list. K-line header: unverified (the J2178 climate class 0x98-0x9F is a guess)."
   - addr: "09"
     name: Central electrics
-    kline: { address: 0x09, init: slow }
+    kline: { address: 0x09, init: slow, scan: common }
+    j2178: body
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "0E"
+    name: Media player 1
+    kline: { address: 0x0E, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "0F"
+    name: Digital radio
+    kline: { address: 0x0F, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "10"
+    name: Parking / steering assist
+    kline: { address: 0x10, init: slow, scan: known }
+    j2178: chassis
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "11"
+    name: Engine II
+    kline: { address: 0x11, init: slow, scan: known }
+    j2178: engine
+    kwp_header_candidates: [0x11]
+    source: convention
+  - addr: "13"
+    name: Distance regulation
+    kline: { address: 0x13, init: slow, scan: known }
+    j2178: chassis
+    source: convention
+  - addr: "14"
+    name: Suspension electronics
+    kline: { address: 0x14, init: slow, scan: known }
+    j2178: suspension
     source: convention
   - addr: "15"
     name: Airbags
-    kline: { address: 0x15, init: slow }
+    kline: { address: 0x15, init: slow, scan: common }
+    j2178: restraints
+    kwp_header_candidates: [wake]
     source: convention
+    note: "K-line header unverified: its own address first, then the J2178 restraints class 0x58-0x5F (a guess)."
   - addr: "16"
-    name: Steering wheel
-    kline: { address: 0x16, init: slow }
+    name: Steering wheel electronics
+    kline: { address: 0x16, init: slow, scan: known }
+    j2178: steering
     source: convention
   - addr: "17"
     name: Instruments
-    kline: { address: 0x17, init: slow }
+    kline: { address: 0x17, init: slow, scan: common }
+    j2178: driver_info
+    kwp_header_candidates: [wake]
+    kwp_source: community
     source: convention
-    note: "The C6 cluster's TP 2.0 address (0x07, Reference/Logs/VCDS-Cluster-TP2.0.log) is in addressing-c6.yaml; over CAN it identifies through data identifiers (22 F1 87 ...), 1A 9B is refused -- flash/cluster.py and the autoscan capture."
+    note: "The C6 cluster's TP 2.0 address (0x07, private reference data) is in addressing-c6.yaml; over CAN it identifies through data identifiers (22 F1 87 ...), 1A 9B is refused -- flash/cluster.py and the autoscan capture. K-line: a Bosch RB4/RB8 cluster is framed at its own address 0x17 and woken with even parity (kw1281test BoschRBxCluster); other clusters unverified."
+  - addr: "18"
+    name: Auxiliary heater
+    kline: { address: 0x18, init: slow, scan: known }
+    j2178: climate
+    source: convention
   - addr: "19"
     name: CAN gateway
-    kline: { address: 0x19, init: slow }
+    kline: { address: 0x19, init: slow, scan: common }
+    j2178: body
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "1B"
+    name: Active steering
+    kline: { address: 0x1B, init: slow, scan: known }
+    j2178: steering
+    source: convention
+  - addr: "1E"
+    name: Media player 2
+    kline: { address: 0x1E, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "20"
+    name: High-beam assist
+    kline: { address: 0x20, init: slow, scan: known }
+    j2178: lighting
+    source: convention
+  - addr: "22"
+    name: All-wheel drive
+    kline: { address: 0x22, init: slow, scan: known }
+    j2178: chassis
     source: convention
   - addr: "25"
     name: Immobilizer
-    kline: { address: 0x25, init: slow }
+    kline: { address: 0x25, init: slow, scan: common }
+    j2178: security
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "26"
+    name: Convertible roof
+    kline: { address: 0x26, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "27"
+    name: Control head, rear
+    kline: { address: 0x27, init: slow, scan: known }
+    j2178: driver_info
+    source: convention
+  - addr: "28"
+    name: HVAC, rear
+    kline: { address: 0x28, init: slow, scan: known }
+    j2178: climate
+    source: convention
+  - addr: "2E"
+    name: Media player 3
+    kline: { address: 0x2E, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "30"
+    name: Special function
+    kline: { address: 0x30, init: slow, scan: known }
+    source: convention
+  - addr: "34"
+    name: Level control
+    kline: { address: 0x34, init: slow, scan: known }
+    j2178: suspension
+    source: convention
+  - addr: "35"
+    name: Central locking
+    kline: { address: 0x35, init: slow, scan: common }
+    j2178: convenience
+    kwp_header_candidates: [wake]
     source: convention
   - addr: "36"
     name: Seat memory, driver
-    kline: { address: 0x36, init: slow }
+    kline: { address: 0x36, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "37"
+    name: Navigation
+    kline: { address: 0x37, init: slow, scan: common }
+    j2178: driver_info
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "3C"
+    name: Lane change assist
+    kline: { address: 0x3C, init: slow, scan: known }
+    j2178: chassis
+    source: convention
+  - addr: "3D"
+    name: Special function II
+    kline: { address: 0x3D, init: slow, scan: known }
+    source: convention
+  - addr: "3E"
+    name: Media player 4
+    kline: { address: 0x3E, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "42"
+    name: Door electronics, driver
+    kline: { address: 0x42, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "44"
+    name: Steering assist
+    kline: { address: 0x44, init: slow, scan: common }
+    j2178: steering
     source: convention
   - addr: "46"
     name: Central convenience
-    kline: { address: 0x46, init: slow }
+    kline: { address: 0x46, init: slow, scan: common }
+    j2178: convenience
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "47"
+    name: Sound system
+    kline: { address: 0x47, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "4C"
+    name: Tyre pressure II
+    kline: { address: 0x4C, init: slow, scan: known }
+    j2178: chassis
+    source: convention
+  - addr: "4F"
+    name: Central electrics II
+    kline: { address: 0x4F, init: slow, scan: known }
+    j2178: body
+    source: convention
+  - addr: "50"
+    name: Module 50
+    kline: { address: 0x50, init: slow, scan: known }
+    source: convention
+  - addr: "52"
+    name: Door electronics, passenger
+    kline: { address: 0x52, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "53"
+    name: Parking brake
+    kline: { address: 0x53, init: slow, scan: known }
+    j2178: brakes
+    kwp_header_candidates: [0x28]
     source: convention
   - addr: "55"
     name: Headlight range
-    kline: { address: 0x55, init: slow }
+    kline: { address: 0x55, init: slow, scan: common }
+    j2178: lighting
     source: convention
   - addr: "56"
     name: Radio
-    kline: { address: 0x56, init: slow }
+    kline: { address: 0x56, init: slow, scan: common }
+    j2178: audio
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "57"
+    name: TV tuner
+    kline: { address: 0x57, init: slow, scan: known }
+    j2178: audio
+    source: convention
+  - addr: "5C"
+    name: Lane keeping
+    kline: { address: 0x5C, init: slow, scan: known }
+    j2178: chassis
+    source: convention
+  - addr: "5F"
+    name: Information electronics
+    kline: { address: 0x5F, init: slow, scan: common }
+    j2178: driver_info
+    source: convention
+  - addr: "62"
+    name: Door electronics, rear left
+    kline: { address: 0x62, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "65"
+    name: Tyre pressure
+    kline: { address: 0x65, init: slow, scan: known }
+    j2178: chassis
+    source: convention
+  - addr: "67"
+    name: Voice control
+    kline: { address: 0x67, init: slow, scan: known }
+    j2178: personal_comm
+    source: convention
+  - addr: "69"
+    name: Trailer
+    kline: { address: 0x69, init: slow, scan: known }
+    j2178: lighting
+    source: convention
+  - addr: "6C"
+    name: Rear-view camera
+    kline: { address: 0x6C, init: slow, scan: known }
+    j2178: driver_info
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "6D"
+    name: Boot lid electronics
+    kline: { address: 0x6D, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "6F"
+    name: Central convenience II
+    kline: { address: 0x6F, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "72"
+    name: Door electronics, rear right
+    kline: { address: 0x72, init: slow, scan: known }
+    j2178: convenience
+    source: convention
+  - addr: "76"
+    name: Parking aid
+    kline: { address: 0x76, init: slow, scan: known }
+    j2178: body
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "77"
+    name: Telephone
+    kline: { address: 0x77, init: slow, scan: known }
+    j2178: personal_comm
+    source: convention
+  - addr: "7C"
+    name: Radio, manufacturing mode
+    kline: { address: 0x7C, init: slow, scan: known }
+    j2178: audio
+    kwp_header_candidates: [wake]
+    source: convention
+  - addr: "7F"
+    name: Information electronics II
+    kline: { address: 0x7F, init: slow, scan: known }
+    j2178: driver_info
     source: convention
   # UDS-on-ISO-TP modules. request/response are the native CAN ids; the
   # functional broadcast is the standard 0x7DF. The gearbox pair is the VAG
   # powertrain physical pair (0x7E1/0x7E9), confirmed on Bear's 6HP28 read
-  # (Reference/Logs/VCDS-UDS-Trans.log). A second "02" row: the resolver merges
+  # (private reference data). A second "02" row: the resolver merges
   # by address, so a UDS 6HP28/8HP uses these isotp ids while a TP 2.0
   # 6HP19/26 uses tp20.dest -- the transport chosen at connect decides which.
   - addr: "02"
     name: Transmission (UDS)
     isotp: { request: 0x7E1, response: 0x7E9, functional: 0x7DF }
     source: capture
-    note: "ZF 6HP28 / 8HP: UDS on 0x7E1<-0x7E9 (Reference/Logs/VCDS-UDS-Trans.log)."
+    note: "ZF 6HP28 / 8HP: UDS on 0x7E1<-0x7E9 (private reference data)."

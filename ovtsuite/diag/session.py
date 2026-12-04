@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..flash import diag as _diag
 from ..flash import kwp as _kwp
 from ..flash.transport import KLineError, KLineTimeout, LinkStopped
+from . import kwp_addr as _addr
 from .defs import Identity, Resolver, as_int
 from .link import Link
 from .model import Fault, ModuleInfo
@@ -37,6 +38,27 @@ _PART_RE = re.compile(r"^[0-9A-Z]{3}[0-9]{6}[A-Z]{0,2}$")
 #: its rate (``kline.baud``); that one is tried first and the others still
 #: follow, so a wrong hint costs one attempt rather than the module.
 KLINE_BAUDS = (10400, 9600, 4800)
+#: header search: a module ends its session after P3max (5 s) of tester silence,
+#: so one initialisation affords about this much probing; a search that runs out
+#: wakes the module again and carries on, at most this many extra times
+HEADER_SEARCH_BUDGET_S = 4.0
+HEADER_SEARCH_REINITS = 3
+#: the wait between the end of a 5-baud init and the first request of a module
+#: asked at the standard's timing (kw1281test waits the same; the engine's fast
+#: timing keeps 50 ms)
+SETTLE_S = 0.3
+#: diagnostic sessions tried in turn when the document names none, or the one it
+#: names is refused (kw1281test's ladder)
+SESSION_LADDER = (0x89, 0x81, 0x85)
+#: the first session request with a table-given header waits this long (P2max is
+#: 50 ms; the link's 8 s would outlast P3max)
+SESSION_FIRST_TIMEOUT_S = 2.0
+#: a fast init sweeps at most this many header addresses
+FAST_SWEEP_MAX = 8
+#: first probe of an initialisation waits this long (the module may still be
+#: settling); the rest wait the standard's P2max (50 ms) several times over
+HEADER_FIRST_TIMEOUT_S = 1.0
+HEADER_NEXT_TIMEOUT_S = 0.3
 #: an EDC16 re-initialises after a 0x9A coding write; wait before talking again
 CODING_SETTLE_S = 3.0
 #: identification data identifiers as the C6 gateway / body modules serve
@@ -56,6 +78,10 @@ class ModuleSession(_diag.DiagSession):
         self.addr = module.get("addr", "00")
         self.info = ModuleInfo(addr=self.addr, name=module.get("name", ""), transport=link.transport)
         self.protocol = ""
+        self._keyword: Optional[int] = None  # the key bytes' keyword of the last K-line wake-up
+        self._wake_args: Optional[Tuple[int, int, bool]] = None   # (5-baud address, baud, even parity) that answered
+        self._fast_header = None            # ("addr", n) / ("none",): what a fast init was answered at
+        self._dtc_mode = ""                 # the fault request that worked: "18:02" / "18:00" / "13"
         self.uds = None                     # the UDS client once connected over ISO-TP
         self.moddef: Dict[str, Any] = {}    # the resolved module document once the protocol is known
 
@@ -158,6 +184,138 @@ class ModuleSession(_diag.DiagSession):
         out += [b for b in KLINE_BAUDS if b != hint]
         return out
 
+    # ---------------------------------------------------------------- profile
+    def _profile(self) -> Dict[str, Any]:
+        """The module's learned (or advanced-dialog) K-line profile: what worked
+        last time, tried first (``kwp_profile`` on its row)."""
+        p = self.module.get("kwp_profile")
+        return p if isinstance(p, dict) else {}
+
+    def _profile_value(self, key: str):
+        return self._profile().get(key)
+
+    def _profile_header(self):
+        """The profile's header: an address, ``None`` for a header with no address
+        bytes, or False when it records none (or was learned from another
+        keyword, i.e. another unit)."""
+        prof = self._profile()
+        if "header" not in prof:
+            return False
+        kw = as_int(prof.get("keyword"), None)
+        if kw is not None and self._keyword is not None and kw != self._keyword:
+            return False
+        v = prof["header"]
+        if isinstance(v, str) and v.strip().lower() == "none":
+            return None
+        n = as_int(v, None)
+        return n if n is not None and 0 < n < 0xF0 else False
+
+    def _parity_order(self, probe: bool) -> List[bool]:
+        """The 5-baud address parities to try (True = even). The standard says
+        odd; an even-parity module exists (the Bosch RB4/RB8 cluster), so a
+        connect that finds no answer tries the other; a scan probe does not
+        double its cost unless the row says so. ``kline.parity`` (the advanced
+        dialog's choice) is ``odd``, ``even`` or ``both``; a learned profile only
+        says which to try first."""
+        kline = self.module.get("kline") or {}
+        explicit = str(kline.get("parity") or "").lower()
+        if explicit == "odd":
+            return [False]
+        if explicit == "even":
+            return [True]
+        first_even = str(self._profile_value("parity") or "").lower() == "even"
+        order = [first_even, not first_even]
+        if probe and explicit != "both":
+            return order[:1]
+        return order
+
+    def _init_mode(self) -> str:
+        kline = self.module.get("kline") or {}
+        mode = str(self._profile_value("init") or kline.get("init") or "slow").lower()
+        return mode if mode in ("slow", "fast", "auto") else "slow"
+
+    def _fast_targets(self, wake: int, mode: str) -> List[int]:
+        """The header addresses to try a fast init at: for ``auto`` only the ones
+        something recorded (profile, row, ``kline.fast_target``, the first table
+        candidate); for ``fast`` those and then the rest of the module's J2178
+        class, a handful at most."""
+        row = self.module
+        known: List[int] = []
+
+        def add(v):
+            n = as_int(v, None)
+            if n is not None and 0 < n < 0xF0 and n not in known:
+                known.append(n)
+
+        ph = self._profile_header()
+        if ph not in (False, None):
+            add(ph)
+        add((row.get("kline") or {}).get("fast_target"))
+        add(row.get("kwp_header"))
+        for v in row.get("kwp_header_candidates") or []:
+            if isinstance(v, str):
+                v = wake if v.strip().lower() == "wake" else None
+            add(v)
+            if mode == "auto" and known:
+                break
+        if mode == "auto":
+            return known[:1]
+        for a in _addr.range_of(row.get("j2178")):
+            add(a)
+        add(wake)
+        return known[:FAST_SWEEP_MAX]
+
+    def _try_fast_init(self, address: int, mode: str, is_stop):
+        """A fast init (ISO 14230: a 25 ms break, StartCommunication at 10400)
+        addressed to each likely header in turn, for a module whose row or profile
+        says ``fast`` / ``auto``. Returns the keyword and records the header the
+        reply came from, or None when nothing answered (the caller then wakes it
+        by the 5-baud init)."""
+        k = self.k
+        link_has = (hasattr(k, "fast_init") or hasattr(k, "_fast") or hasattr(k, "target"))
+        if not link_has:
+            self.log("This link cannot do a fast init; using the 5-baud init.")
+            return None
+        targets = self._fast_targets(address, mode)
+        if not targets:
+            self.log("Fast init asked for, but no header address is known to address it to; "
+                     "using the 5-baud init.")
+            return None
+        for t in targets:
+            self._check_stop(is_stop)
+            try:
+                k.set_baud(10400)
+            except Exception:
+                pass
+            self.log("Connecting to %s (%s): fast init to 0x%02X..." % (self.addr, self.info.name, t))
+            try:
+                if hasattr(k, "fast_init"):
+                    version = k.fast_init(t)
+                else:                                   # J2534 / remote: their own wake_up does a fast init
+                    if hasattr(k, "fast_target"):
+                        k.fast_target = t
+                    if hasattr(k, "target"):
+                        k.target = t
+                    if hasattr(k, "prefer_fast_init"):
+                        k.prefer_fast_init = True
+                    version = k.wake_up(address, even_parity=False, tries=1)
+            except LinkStopped:
+                raise
+            except (KLineError, KLineTimeout) as ex:
+                self.log("  no fast-init answer at 0x%02X (%s)" % (t, ex))
+                continue
+            self.baud = 10400
+            self._wake_args = (address, 10400, False)
+            self.info.extra["init"] = "fast"
+            reply = getattr(k, "last_start_reply", None)
+            if reply and reply[1] is None:
+                self._fast_header = ("none",)
+            else:
+                src = reply[2] if reply and reply[2] is not None else t
+                self._fast_header = ("addr", int(src))
+            return version
+        return None
+
     def _connect_kline(self, is_stop, probe: bool = False):
         kline = self.module.get("kline") or {}
         address = as_int(kline.get("address"), None)
@@ -167,32 +325,53 @@ class ModuleSession(_diag.DiagSession):
         tries = 1 if probe else 3
         last_error: Optional[Exception] = None
         version = None
-        for baud in bauds:
-            self._check_stop(is_stop)
-            try:
-                self.k.set_baud(baud)
-            except Exception:
-                pass
-            self.log("Connecting to %s (%s): 5-baud init at address 0x%02X, %d baud..."
-                     % (self.addr, self.info.name, address, baud))
-            try:
+        self._fast_header = None
+        mode = self._init_mode()
+        if mode in ("fast", "auto"):
+            version = self._try_fast_init(address, mode, is_stop)
+        parities = [] if version is not None else self._parity_order(probe)
+        for even in parities:
+            for baud in bauds:
+                self._check_stop(is_stop)
                 try:
-                    version = self.k.wake_up(address, even_parity=False, tries=tries)
-                except TypeError:                   # a link without the tries argument
-                    version = self.k.wake_up(address, even_parity=False)
-            except LinkStopped:
-                raise
-            except (KLineError, KLineTimeout) as ex:
-                last_error = ex
-                self.log("  no answer at %d baud (%s)" % (baud, ex))
-                continue
-            self.baud = baud
-            break
+                    self.k.set_baud(baud)
+                except Exception:
+                    pass
+                self.log("Connecting to %s (%s): 5-baud init at address 0x%02X, %d baud%s..."
+                         % (self.addr, self.info.name, address, baud, ", even parity" if even else ""))
+                try:
+                    try:
+                        version = self.k.wake_up(address, even_parity=even, tries=tries)
+                    except TypeError:                   # a link without the tries argument
+                        version = self.k.wake_up(address, even_parity=even)
+                except LinkStopped:
+                    raise
+                except (KLineError, KLineTimeout) as ex:
+                    last_error = ex
+                    self.log("  no answer at %d baud (%s)" % (baud, ex))
+                    if probe and (isinstance(ex, KLineTimeout) or "only echo" in str(ex)):
+                        # a scan visiting modules that may not be fitted: nothing at
+                        # all came back (a module at another baud rate sends a sync
+                        # byte we would misread, not silence), so it is not there --
+                        # trying the other rates would only triple the cost (the other
+                        # parity, when the row asks for it, still follows)
+                        break
+                    continue
+                self.baud = baud
+                self._wake_args = (address, baud, even)
+                self.info.extra["parity"] = "even" if even else "odd"
+                self.info.extra["init"] = "slow"
+                break
+            if version is not None:
+                break
         if version is None:
-            raise KLineError("No answer from module %s (%s) at %s baud: %s"
-                             % (self.addr, self.info.name, " / ".join(str(b) for b in bauds), last_error))
+            raise KLineError("No answer from module %s (%s) at %s baud%s: %s"
+                             % (self.addr, self.info.name, " / ".join(str(b) for b in bauds),
+                                "" if len(parities) < 2 else ", odd and even parity", last_error))
         self.info.extra["baud"] = self.baud
-        if version >= 2000:
+        self._keyword = version
+        self._note_keybytes()
+        if self._keyword >= 2000:
             self.protocol = "kwp2000"
             self.info.protocol = self.protocol
             self._resolve_moddef()
@@ -203,46 +382,200 @@ class ModuleSession(_diag.DiagSession):
             self.protocol = "kw1281"
             self.info.protocol = self.protocol
             self._resolve_moddef()
-            self.log("KW1281 keyword (KW %d) -- continuing in KW1281 at %d." % (version, self.baud))
+            self.log("KW1281 keyword (KW %d) -- continuing in KW1281 at %d." % (self._keyword, self.baud))
             self._continue_kw1281(self.baud)
+
+    def _note_keybytes(self):
+        """Record the keyword and, when the link kept them, the raw key bytes. A
+        link that floors an unreadable keyword (0x2000) still has the real key
+        bytes: the keyword is taken from them."""
+        info = self.info
+        kb = getattr(self.k, "last_keybytes", None)
+        if kb and len(kb) == 2:
+            info.extra["keybytes"] = bytes(kb).hex(" ")
+            real = _addr.keyword_of(kb[0], kb[1])
+            if real != self._keyword and (self._keyword is None or self._keyword >= 2000):
+                self._keyword = real
+        info.extra["keyword"] = self._keyword
+        caps = _addr.decode_keyword(self._keyword)
+        if caps.known:
+            self.log("  %s" % caps.describe())
+
+    def _wake_address(self) -> Optional[int]:
+        """The 5-baud address this module was woken at."""
+        if self._wake_args is not None:
+            return self._wake_args[0]
+        kline = self.module.get("kline") or {}
+        a = as_int(kline.get("address"), None)
+        return a if a is not None else int(self.addr, 16)
+
+    def _session_ladder(self, kwpdef) -> List[int]:
+        """The diagnostic session bytes to try, in order: the profile's, then the
+        module document's ``kwp.session`` and ``kwp.sessions``, then kw1281test's
+        ladder (0x89, 0x81, 0x85)."""
+        out: List[int] = []
+
+        def add(v):
+            n = as_int(v, None)
+            if n is not None and 0 <= n <= 0xFF and n not in out:
+                out.append(n)
+
+        add(self._profile_value("session"))
+        add(kwpdef.get("session"))
+        for v in kwpdef.get("sessions") or []:
+            add(v)
+        for v in SESSION_LADDER:
+            add(v)
+        return out
 
     def _open_kwp_session(self, is_stop):
         kwpdef = self.moddef.get("kwp") or {}
-        if self.link.transport == "can":
+        on_kline = self.link.transport != "can"
+        caps = _addr.decode_keyword(self._keyword if on_kline else None)
+        header_known = False
+        why = ""
+        if not on_kline:
             # CAN carries no K-line addressing: CanKLine reframes every reply
             # as src 0x10 whatever the module, so the dialog checks for that
             header = 0x10
         else:
-            header = as_int(self.module.get("kwp_header"), None)
-            if header is None:
-                header = as_int(kwpdef.get("header"), None)
-            if header is None:
-                header = int(self.addr, 16)
-        session = as_int(kwpdef.get("session"), 0x89)
-        d = self._new_kwp(header)
-        d.P3, d.P4 = 0.025, 0.0
-        d.fast = True
+            header = False                      # False: no header recorded; None: no address bytes
+            if self._fast_header is not None:
+                # the fast init was addressed to this header and answered; the
+                # reply's source byte is the module's own address
+                header = None if self._fast_header[0] == "none" else self._fast_header[1]
+                why = "fast-init reply"
+            if header is False:
+                header = self._profile_header()
+                if header is not False:
+                    why = "learned"
+            if header is False:
+                # the header the table records for the keyword this module reported
+                # (EDC16 KW 2031 -> 0x10, EDC15 in KWP2000 mode KW 2027 -> 0x01) wins
+                # over the row's single header: the same row serves both
+                header = _addr.header_by_keyword(self.module, self._keyword, self._wake_address())
+                if header is not False:
+                    why = "table for KW %s" % self._keyword
+            if header is False:
+                h = as_int(self.module.get("kwp_header"), None)
+                if h is None:
+                    h = as_int(kwpdef.get("header"), None)
+                if h is not None:
+                    header, why = h, "table"
+            header_known = header is not False
+            if header is False:
+                header = int(self.addr, 16)     # the framing to start from; it will be searched
+            # the keyword names the header forms the module takes: a recorded form
+            # it rules out is not tried first
+            if header_known and caps.known and why != "fast-init reply":
+                allowed = caps.allows_addressless if header is None else caps.allows_addressed
+                if not allowed:
+                    self.log("The recorded header (%s) is not a form %s allows; searching."
+                             % (_addr.header_text(header), caps.describe()))
+                    header_known = False
+        ladder = self._session_ladder(kwpdef)
+        d = self._new_kwp(header if header is not None else int(self.addr, 16))
+        if header is None:
+            d.addressless = True
+        # timing: a K-line module is asked at the standard's default timing
+        # (P3 55 ms, P4 5 ms, byte by byte, the line drained while P3 runs) unless
+        # its document or profile says fast (the engine's: batched writes, short
+        # gaps) -- non-engine modules are older and less tolerant. Over CAN the
+        # frames are batched whatever the settings.
+        fast = (not on_kline) or bool(kwpdef.get("fast")) or bool(self._profile_value("fast"))
+        if fast:
+            d.P3, d.P4 = 0.025, 0.0
+            d.fast = True
+            settle = 0.05
+        else:
+            d.P3 = (as_int(kwpdef.get("p3"), 55) or 55) / 1000.0
+            d.P4 = (as_int(kwpdef.get("p4"), 5) or 5) / 1000.0
+            d.fast = False
+            d.drain_p3 = True
+            settle = SETTLE_S
+            if caps.extended_timing:
+                self.log("  the module reports the extended timing set: default timing kept, "
+                         "long probe timeouts")
         self.kwp = d
-        time.sleep(0.05)
+        time.sleep(settle)
         self._check_stop(is_stop)
-        on_kline = self.link.transport != "can"
         searched = False
-        if on_kline and not self._header_given():
-            # Nothing says how this module is asked, and a module woken by
-            # 5-baud init is not asked at its own address as a rule: the EDC16
-            # is woken at 0x01 and asked at 0x10, the 09D TCU answers a header
-            # with no addresses. Ask and see.
+        if on_kline and not header_known:
+            # Nothing says how this module is asked, and a module woken by 5-baud
+            # init is not asked at its own address as a rule: the EDC16 is woken at
+            # 0x01 and asked at 0x10, the MK60 ABS woken at 0x03 and asked at 0x28,
+            # the 09D TCU answers a header with no addresses. Ask and see.
             searched = True
-            self._find_header(d, is_stop, tried=header)
+            self._search_header(d, is_stop, tried=None)
+        elif why:
+            self.info.extra["kwp_header_why"] = why
+        self._start_session(d, ladder, is_stop, on_kline, searched)
+        sess_byte = self.info.extra["kwp_session"]
+        self.log("Diagnostic session %s, header %s." % (
+            "open (10 %02X)" % sess_byte if sess_byte is not None else "not opened (default session)",
+            self._header_text(d)))
+        self.info.extra["kwp_header"] = None if d.addressless else d.controller
+        self.info.extra.setdefault("kwp_header_form", "none" if d.addressless else "addressed")
+
+    def _start_session(self, d, ladder, is_stop, on_kline, searched):
+        """Open a diagnostic session: each byte of the ladder in turn, moving on
+        when the module refuses it (NRC 0x10 / 0x11 / 0x12 / 0x22) or does not
+        answer it. A silent first request may only mean the header form is wrong,
+        so that is searched once before the next session byte is tried. A module
+        that refuses every byte stays in its default session (identification,
+        faults and tester present work there); one that never answers is an
+        error."""
+        refused = None
+        last_timeout = None
+        for i, sess in enumerate(ladder):
+            self._check_stop(is_stop)
+            try:
+                try:
+                    self._send_session(d, sess, short=on_kline and not searched and i == 0)
+                except KLineTimeout:
+                    if not on_kline or searched or i > 0 or not self._search_header(
+                            d, is_stop, tried=("none" if d.addressless else d.controller)):
+                        raise
+                    searched = True
+                    self._send_session(d, sess, short=False)
+            except _kwp.NegativeResponse as ex:
+                refused = ex
+                self.log("  session 0x%02X refused (%s)" % (sess, ex))
+                continue
+            except KLineTimeout as ex:
+                last_timeout = ex
+                if i + 1 < len(ladder):
+                    self.log("  no answer to session 0x%02X; trying 0x%02X" % (sess, ladder[i + 1]))
+                continue
+            self.info.extra["kwp_session"] = sess
+            return
+        if refused is not None and last_timeout is None:
+            self.log("The module refused every diagnostic session; staying in its default session.")
+            self.info.extra["kwp_session"] = None
+            return
+        raise last_timeout or refused or KLineTimeout("no diagnostic session")
+
+    def _send_session(self, d, sess: int, short: bool):
+        """``10 <sess>``. The first request with a header only a table named waits
+        :data:`SESSION_FIRST_TIMEOUT_S`, not the link's 8 s: a module that does not
+        know that header never answers, and waiting longer than P3max (5 s) would
+        end the session the search that follows needs."""
+        link = self.k
+        saved = None
+        if short:
+            try:
+                saved = link.read_timeout
+                link.read_timeout = SESSION_FIRST_TIMEOUT_S
+            except Exception:
+                saved = None
         try:
-            d.send_receive(0x10, bytes([session & 0xFF]))
-        except KLineTimeout:
-            # the form the definitions (or the address) gave drew no answer at
-            # all: try the others before giving up
-            if not on_kline or searched or not self._find_header(d, is_stop, tried=header):
-                raise
-            d.send_receive(0x10, bytes([session & 0xFF]))
-        self.log("Diagnostic session open (10 %02X), header %s." % (session, self._header_text(d)))
+            d.send_receive(0x10, bytes([sess & 0xFF]))
+        finally:
+            if saved is not None:
+                try:
+                    link.read_timeout = saved
+                except Exception:
+                    pass
 
     def _header_given(self) -> bool:
         """Whether the address table or the module document names the request
@@ -255,27 +588,85 @@ class ModuleSession(_diag.DiagSession):
     def _header_text(d) -> str:
         return "none (no address bytes)" if d.addressless else "0x%02X" % d.controller
 
-    def _find_header(self, d, is_stop, tried=None) -> bool:
-        """Settle ``d`` on the header form the module answers
-        (:meth:`~ovtsuite.flash.kwp.Kwp2000.detect_header`); True if one did."""
-        kline = self.module.get("kline") or {}
-        init = as_int(kline.get("address"), None)
-        mod = int(self.addr, 16)
-        cands = _kwp.header_candidates(init, mod)
-        if tried is not None and not d.addressless:
-            # the form that was just tried (and, if it is here, failed) goes last
-            cands = [c for c in cands if c != tried] + [tried]
+    def _rewake(self, is_stop):
+        """Wake the module again, the way it answered the first time (a header
+        search that outlasted P3max)."""
+        if self._wake_args is not None:
+            address, baud, even = self._wake_args
+        else:
+            address, baud, even = self._wake_address(), self.baud, False
         self._check_stop(is_stop)
-        found = d.detect_header(cands)
-        if found is None:
-            self.log("No header form was answered (%s)."
-                     % ", ".join("none" if c is None else "0x%02X" % c for c in cands))
+        try:
+            self.k.set_baud(baud)
+        except Exception:
+            pass
+        self.k.clear_rx()
+        if self.info.extra.get("init") == "fast" and hasattr(self.k, "fast_init"):
+            self.k.fast_init(self._fast_header[1] if self._fast_header and self._fast_header[0] == "addr"
+                             else getattr(self.k, "fast_target", 0x10))
+        else:
+            try:
+                self.k.wake_up(address, even_parity=even, tries=1)
+            except TypeError:
+                self.k.wake_up(address, even_parity=even)
+        time.sleep(0.05)
+        self.k.clear_rx()
+
+    def _search_header(self, d, is_stop, tried=None) -> bool:
+        """Settle ``d`` on the header form the module answers
+        (:meth:`~ovtsuite.flash.kwp.Kwp2000.search_header`): the keyword says
+        which forms the module takes, the table and the J2178 class say where to
+        look first, and the first reply's source byte is the module's own
+        physical address. One initialisation affords only a few seconds of
+        probing, so a search that runs out wakes the module again and carries on.
+        ``tried`` is the form that was just tried and drew no answer (``"none"``
+        for no address bytes); it goes last. True if a form answered."""
+        wake = self._wake_address()
+        caps = _addr.decode_keyword(self._keyword)
+        prof = {}
+        ph = self._profile_header()
+        if ph is not False:
+            prof["header"] = "none" if ph is None else ph
+        built = _addr.build_candidates(self.module, self._keyword, wake, profile=prof)
+        if tried is not None:
+            t = None if tried == "none" else tried
+            built = [(c, w) for c, w in built if c != t] + [(c, w) for c, w in built if c == t]
+        why = {c: w for c, w in built}
+        remaining = [c for c, _w in built]
+        total = len(remaining)
+        next_timeout = HEADER_FIRST_TIMEOUT_S if caps.extended_timing else HEADER_NEXT_TIMEOUT_S
+        res = None
+        for init in range(HEADER_SEARCH_REINITS + 1):
+            self._check_stop(is_stop)
+            res = d.search_header(remaining, first_timeout=HEADER_FIRST_TIMEOUT_S,
+                                  next_timeout=next_timeout, budget_s=HEADER_SEARCH_BUDGET_S)
+            if res.found or not res.remaining or init == HEADER_SEARCH_REINITS:
+                break
+            remaining = res.remaining
+            self.log("No header form answered within %.0f s; waking the module again (%d forms left)."
+                     % (HEADER_SEARCH_BUDGET_S, len(remaining)))
+            try:
+                self._rewake(is_stop)
+            except LinkStopped:
+                raise
+            except (KLineError, KLineTimeout) as ex:
+                self.log("  the module did not answer the second wake-up (%s)" % ex)
+                return False
+        if not res.found:
+            self.log("No header form was answered (%d of %d tried: %s)." % (
+                len(res.tried), total, ", ".join(_addr.header_text(c) for c in res.tried[:12])
+                + (" ..." if len(res.tried) > 12 else "")))
             return False
-        cand, msg = found
-        self.log("Module %s answers %s%s." % (
+        cand = res.candidate
+        src = res.source
+        self.info.extra["kwp_header_form"] = "none" if cand is None else "addressed"
+        self.info.extra["kwp_header_why"] = why.get(cand, "")
+        if src is not None:
+            self.info.extra["kwp_address"] = src          # the module's physical address, from its reply
+        self.log("Module %s answers %s%s (%s)." % (
             self.addr, "a header with no address bytes" if cand is None
             else "requests addressed to 0x%02X" % cand,
-            "" if msg.src is None else " (replying from 0x%02X)" % msg.src))
+            "" if src is None else " (replying from 0x%02X)" % src, why.get(cand, "")))
         return True
 
     def _maybe_raise_baud(self):
@@ -316,9 +707,11 @@ class ModuleSession(_diag.DiagSession):
                 info.extra.update({k: v for k, v in fields.items() if k in ("importer", "equipment")})
                 info.identity_text = self.identity
             elif refused:
-                # the module says it has no 9B record: the C6 body modules and
-                # the gateway identify through data identifiers instead
-                self._identify_dids()
+                # the module says it has no 9B record: the Bosch cluster answers
+                # option 0x94 (kw1281test); the C6 body modules and the gateway
+                # identify through data identifiers instead
+                if not self._identify_1a94():
+                    self._identify_dids()
             else:
                 self.identity = ""
                 info.identity_text = ""
@@ -340,6 +733,29 @@ class ModuleSession(_diag.DiagSession):
         self._namer = None
         # the identity may change what applies (part-specific documents)
         self._resolve_moddef()
+
+    def _identify_1a94(self) -> bool:
+        """readEcuIdentification option 0x94 (what kw1281test reads on a Bosch
+        RB4/RB8 cluster): its text, with the part number when the first word is
+        one. False when the module refuses or does not answer it."""
+        if self.link.transport == "can":
+            return False
+        try:
+            rec = bytes(self.kwp.send_receive(0x1A, b"\x94").body)
+        except LinkStopped:
+            raise
+        except (_kwp.NegativeResponse, KLineError, KLineTimeout):
+            return False
+        text = _diag.format_identity(rec[1:] if rec[:1] == b"\x94" else rec)
+        if not text:
+            return False
+        info = self.info
+        self.identity = info.identity_text = text
+        tok = (text.split() or [""])[0].upper()
+        if _PART_RE.match(tok):
+            info.part = tok
+        info.extra["identification"] = "1a94"
+        return True
 
     def _identify_dids(self):
         """Identification from data identifiers (``22 F1 xx`` ...): the form
@@ -429,6 +845,70 @@ class ModuleSession(_diag.DiagSession):
                 f.freeze_raw = ["%02X %02X %02X" % (c.fid, c.a, c.b) for c in cells]
         self.info.faults = out
         return out
+
+    def read_dtcs(self):
+        """The module's fault list. A KWP2000 module is asked the way the logger
+        asks (``18`` with the two statusOfDTC forms); one that does not know
+        ``18`` is asked ``13`` (readDiagnosticTroubleCodes). What answered is
+        remembered for the profile."""
+        if self.kwp is None:
+            return super().read_dtcs()
+        if self._dtc_mode != "13":
+            try:
+                out = super().read_dtcs()
+                if self._dtc_form is not None:
+                    self._dtc_mode = "18:%02X" % self._dtc_form[0]
+                    self.info.extra["dtc_mode"] = self._dtc_mode
+                return out
+            except _kwp.NegativeResponse as ex:
+                if ex.nrc not in (0x10, 0x11, 0x12, 0x31):
+                    raise
+                self.log("readDiagnosticTroubleCodesByStatus refused (%s); trying 13" % ex)
+        body = self.kwp.send_receive(0x13, b"\xFF\x00").body
+        self._dtc_mode = "13"
+        self.info.extra["dtc_mode"] = "13"
+        return _diag._parse_dtcs(body, counted=True)
+
+    def clear_dtcs(self):
+        """Clear the faults: ``14 FF 00``, then the three-byte group form for a
+        module that wants it."""
+        if self.kwp is None:
+            return super().clear_dtcs()
+        try:
+            return super().clear_dtcs()
+        except _kwp.NegativeResponse as ex:
+            if ex.nrc not in (0x12, 0x13, 0x31):
+                raise
+            self.log("clearDiagnosticInformation FF 00 refused (%s); trying FF FF FF" % ex)
+        self.kwp.send_receive(0x14, b"\xFF\xFF\xFF")
+
+    def profile(self) -> Dict[str, Any]:
+        """What worked on this connection, for the learned K-line profile
+        (:func:`ovtsuite.diag.learned.record_kline_link`); see :func:`profile_of`.
+        Empty unless a KWP2000 module on K-line is connected."""
+        if self.kwp is None:
+            return {}
+        return profile_of(self.info)
+
+    def explorer(self, on_row=None, is_stop=None):
+        """The read-only module explorer (:mod:`.explorer`) on this module's open
+        KWP2000 dialog. It sends read services only; what it finds is kept in
+        ``info.extra["caps"]`` by :meth:`Explorer.run_all` callers via
+        :meth:`keep_caps` and goes to the learned profile with the rest."""
+        from .explorer import Explorer
+        if self.kwp is None or self.uds is not None:
+            raise NotSupported("the module explorer reads KWP2000 modules")
+        return Explorer(self.kwp, self.log, is_stop, on_row)
+
+    def keep_caps(self, rows) -> Dict[str, Any]:
+        """Remember what an exploration found (the compact record of
+        :func:`ovtsuite.diag.explorer.caps_of`) with the module's info, so the
+        profile that is recorded carries it."""
+        from .explorer import caps_of
+        caps = caps_of(rows)
+        if caps:
+            self.info.extra["caps"] = caps
+        return caps
 
     def clear_faults(self):
         if self.uds is not None:
@@ -846,6 +1326,34 @@ class ModuleSession(_diag.DiagSession):
         super().keepalive()
 
 
+def profile_of(info: ModuleInfo) -> Dict[str, Any]:
+    """The learned K-line profile of a reached KWP2000 module on K-line, from its
+    :class:`ModuleInfo` (a live session's or a scan's): the header the module
+    answers (an address, or ``none``), the session byte, the keyword it reported,
+    the parity and init that woke it, the identification option, the fault
+    request and what the explorer found. Empty for anything else: a profile is
+    only ever facts about a connection that worked."""
+    ex = info.extra or {}
+    if (not info.reached or info.protocol != "kwp2000" or info.transport != "kline"
+            or ex.get("keyword") is None):
+        return {}
+    out: Dict[str, Any] = {"keyword": ex.get("keyword")}
+    if "kwp_header" in ex:
+        out["header"] = "none" if ex["kwp_header"] is None else ex["kwp_header"]
+    if ex.get("kwp_session") is not None:
+        out["session"] = ex["kwp_session"]
+    for key in ("parity", "init"):
+        if ex.get(key):
+            out[key] = ex[key]
+    if ex.get("identification"):
+        out["ident"] = ex["identification"]
+    if ex.get("dtc_mode"):
+        out["dtc"] = ex["dtc_mode"]
+    if ex.get("caps"):
+        out["caps"] = ex["caps"]
+    return out
+
+
 class NotSupported(Exception):
     """A function this module's protocol (or this phase of OVT Diag) does not offer."""
 
@@ -917,7 +1425,7 @@ def parse_9b(rec: bytes) -> Dict[str, Any]:
     """The fields of a ``readEcuIdentification 9B`` record: part number (12
     ASCII), software version (4 ASCII), 0x03, coding (3 bytes big-endian),
     the 6-byte packed workshop field (WSC in bits 0-16, importer 17-26,
-    equipment 27-46, as KWHack decoded it from a VCDS capture), then text."""
+    equipment 27-46, as decoded from a VCDS capture), then text."""
     out: Dict[str, Any] = {}
     rec = bytes(rec or b"")
     if len(rec) < 17 or rec[0] != 0x9B:

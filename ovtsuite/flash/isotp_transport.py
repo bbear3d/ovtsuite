@@ -247,7 +247,7 @@ class IsoTp:
           * ISO 15765-4 OBD: response 0x7E8..0x7EF -> request response-8
             (engine 0x7E8<-0x7E0, trans 0x7E9<-0x7E1).
           * VAG UDS (gateway): response = request + 0x6A
-            (airbag 0x77F<-0x715, confirmed in Reference/Logs/VCDS-Autoscan.log).
+            (airbag 0x77F<-0x715, confirmed in private reference data).
         Used to address the flow-control frame back to a responder during a
         functional scan, and reported so the caller knows which id to drive the
         full probe on."""

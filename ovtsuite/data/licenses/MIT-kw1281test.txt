@@ -1,5 +1,5 @@
 kw1281test -- https://github.com/gmenounos/kw1281test
-(ported into this program via KWHack, the author's fork of kw1281test)
+(parts ported into this program)
 
 MIT License
 

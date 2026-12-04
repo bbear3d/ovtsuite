@@ -102,7 +102,7 @@ def test_a_kept_log_is_told_to_be_vcds_by_its_bytes():
     assert LF.sniff(ADVMB_DE.encode("cp1252")) == "vcds"
     assert LF.sniff(CLASSIC_DE.encode("cp1252")) == "vcds"
     assert LF.sniff(CLASSIC_EN.encode("cp1252")) == "vcds"
-    assert LF.sniff(b"# Cells: 1.1,1.2\nTimestamp,A,B\n") == "kwhack"
+    assert LF.sniff(b"# Cells: 1.1,1.2\nTimestamp,A,B\n") == "native"
     assert LF.sniff(b"just,some,table\n1,2,3\n") == ""
 
 

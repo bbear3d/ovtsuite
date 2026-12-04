@@ -52,3 +52,7 @@ docs/EDC15+ Funktionsbeschreibung*.pdf
 tools/j2534drv/*.dll
 tools/j2534drv/*.exe
 packaging/j2534_driver/native/
+
+# stray files: an empty ".txt" and compiled objects of the J2534 logger
+/.txt
+tools/j2534logger/*.o

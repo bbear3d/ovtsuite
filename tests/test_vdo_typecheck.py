@@ -34,7 +34,7 @@ def c5_image():
     d = bytearray(vc.EEPROM_SIZE)
     for i in range(pv.C5_IMMO_COPIES):
         a = pv.C5_IMMO_ADDR + i * pv.C5_IMMO_STRIDE
-        d[a:a + 14] = b"VWZ7Z0B6127535"
+        d[a:a + 14] = b"VWZ7Z0X0000001"
     return bytes(d)
 
 
@@ -71,7 +71,7 @@ def test_mismatch_cancel_keeps_session_alive_and_writes_nothing():
         return False
     rep = vc.write_cluster(sim, c5_image(), confirm_mismatch=confirm)
     assert rep.cancelled and rep.blocks_written == [] and sim.writes == []
-    assert "C5" in seen[0][0] and "Mk4" in seen[0][1]
+    assert pv.AUDI_CLUSTER_NAME in seen[0][0] and "Mk4" in seen[0][1]
     assert sim.keepalives >= 2          # the session was held open meanwhile
     assert sim.ended and "Nothing was written" in rep.describe()
 

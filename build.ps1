@@ -156,41 +156,16 @@
     module signing key. Upload both with the release: the app's update check
     verifies every download against them.
 
-    DELTA UPDATES (docs\UPDATES.md). Every one-folder build writes
-    dist\OVTSuite\app-manifest.json (+ .sig): the SHA-256 of every file the
-    installer ships. A signed build then, automatically (no switch needed):
 
-      * reads the releases published on GitHub and marks each archived
-        version that was published as released -- from the build archived
-        last before its installer was uploaded (uploaded again for a
-        re-release of the same number: marked again from the build before
-        that upload). Offline, the archive's marks stand.
-      * removes the delta packages an earlier build left in dist\,
-      * makes dist\OVTSuite-Update-<previous>-to-<version>.zip, where
-        <previous> is the highest RELEASED version in Reference\AppReleases
-        older than this one (never this version itself, never a prerelease,
-        never a version that was built but not published): the files that
-        changed, signed, against the manifest as it was published,
-      * keeps this build's manifest in Reference\AppReleases\<version>\
-        (and under builds\<time>\, every build).
-
-    So building the same version again (files changed, version not raised
-    yet) rebuilds its delta against the new build. Versions raised but never
-    released (0.4.10, 0.4.11) are skipped: the next delta is from the last
-    published release. 'python tools\app_release.py releases' lists what the
-    archive knows; 'mark-released' marks a release by hand. Upload the delta
-    with the release; installed copies update with a chain of these instead
-    of the full installer.
-
-.PARAMETER DeltaFrom
-    Override which releases to make delta packages from: versions archived in
-    Reference\AppReleases (e.g. 0.4.8,0.4.9 -- a direct delta from an older
-    release shortens chains), manifest files/folders, or 'none'. Default: the
-    newest released version older than this build. Skipped with -Unsigned.
-
-.PARAMETER NoDelta
-    Make no delta packages and leave Reference\AppReleases alone: a test
-    build that is not going to be released, of a version already archived.
+.PARAMETER StockBootloader
+    Do not compile PyInstaller's bootloader; freeze with whichever one the
+    build environment already has. By default the build compiles its own, once
+    per environment and PyInstaller version (for the app and the 32-bit J2534
+    bridge): the ready-made one is shared with every PyInstaller program,
+    malware included, which can draw antivirus false positives. It needs the
+    C++ compiler; without one the stock bootloader is kept, with a warning.
+    An environment that already has its own keeps it with this switch; -Clean
+    (or deleting .build-venv32) gets the stock one back.
 
 .PARAMETER Clean
     Delete build\, dist\ and the build environment before starting, so every
@@ -207,7 +182,7 @@
 .PARAMETER HelpShots
     Regenerate the screenshots in the help pages from the real dialogs
     (tools\help_screenshots.py) before freezing, so the pictures match this
-    build's interface. Recipes whose reference file is not in Reference\ are
+    build's interface. Recipes whose reference file is not available are
     skipped. Off by default: run it when a dialog changed.
 
 .PARAMETER RebuildInstallers
@@ -255,8 +230,7 @@ param(
     [switch]$FastInstaller,
     [switch]$RebuildInstallers,
     [switch]$HelpShots,
-    [string[]]$DeltaFrom = @(),
-    [switch]$NoDelta
+    [switch]$StockBootloader
 )
 # 'main' is the old name of the full installer
 $Installers = @($Installers | ForEach-Object { if ($_ -eq 'main') { 'full' } else { $_ } } |
@@ -617,6 +591,110 @@ function Find-SignTool {
     return $null
 }
 
+function Test-MsvcTools {
+    <# Whether a Visual Studio (or Build Tools) with the C++ compiler is installed. #>
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) { return $false }
+    $r = Invoke-Native $vswhere @('-latest', '-products', '*', '-requires',
+        'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath')
+    return [bool]($r.Code -eq 0 -and $r.Out)
+}
+
+function Get-PyInstallerVersion([string]$VenvPy) {
+    <# The version PyInstaller in this env reports, or '' if it does not run. #>
+    $r = Invoke-Native $VenvPy @('-m', 'PyInstaller', '--version')
+    if ($r.Code -ne 0 -or -not $r.Out) { return '' }
+    $version = ([string](@($r.Out) | Select-Object -Last 1)).Trim()
+    if ($version -notmatch '^\d') { return '' }
+    return $version
+}
+
+function Remove-BrokenPyInstaller([string]$VenvDir) {
+    <#
+      Delete what is left of a PyInstaller that does not run, so the next
+      install starts clean. A reinstall that is cut off (see
+      Install-OwnBootloader) leaves empty package folders and a .dist-info
+      without a RECORD, which pip and uv cannot uninstall.
+    #>
+    $site = Join-Path $VenvDir 'Lib\site-packages'
+    if (-not (Test-Path -LiteralPath $site)) { return }
+    $left = @(Get-ChildItem -LiteralPath $site -Directory |
+              Where-Object { $_.Name -eq 'PyInstaller' -or $_.Name -like 'pyinstaller-*.dist-info' })
+    if (-not $left.Count) { return }
+    Write-Warn 'PyInstaller in the build environment is broken - reinstalling it'
+    foreach ($dir in $left) { Clear-Tree $dir.FullName }
+}
+
+function Get-BootloaderHash([string]$VenvDir, [int]$Bits) {
+    <# SHA-256 of the windowed bootloader PyInstaller in this env would use, or ''. #>
+    $exe = Join-Path $VenvDir "Lib\site-packages\PyInstaller\bootloader\Windows-${Bits}bit-intel\runw.exe"
+    if (-not (Test-Path -LiteralPath $exe)) { return '' }
+    return (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+}
+
+function Install-OwnBootloader {
+    <#
+      Reinstall this env's PyInstaller from its source package, compiling the
+      bootloader here. The bootloader is the program at the front of every
+      frozen .exe; the one in PyInstaller's ready-made wheel is byte-for-byte
+      what every other PyInstaller program carries, malware included, which
+      antivirus machine-learning verdicts can hold against us.
+
+      A stamp inside the env records the version and the compiled bootloader's
+      hash, so it is compiled once and its bytes stay the same from build to
+      build until PyInstaller is reinstalled or upgraded.
+
+      Without a C++ compiler the stock bootloader is kept, with a warning. With
+      one, a failed compile fails the build rather than quietly shipping stock.
+    #>
+    param([string]$VenvPy, [string]$VenvDir, [int]$Bits, [string]$Version, $Uv)
+
+    $stamp = Join-Path $VenvDir '.ovtsuite-bootloader'
+    $before = Get-BootloaderHash $VenvDir $Bits
+    if (Test-Path -LiteralPath $stamp) {
+        $have = ([string](Get-Content -Raw -LiteralPath $stamp)).Trim()
+        if ($before -and $have -eq "$Version|$before") {
+            Write-Ok "own $Bits-bit bootloader already built"
+            return
+        }
+    }
+    if (-not (Test-MsvcTools)) {
+        Write-Warn 'no C++ compiler (Visual Studio "Desktop development with C++"):'
+        Write-Warn "keeping PyInstaller's stock $Bits-bit bootloader"
+        return
+    }
+    Write-Ok "compiling the $Bits-bit PyInstaller $Version bootloader (once)"
+    # No cache: pip and uv would otherwise reuse a wheel built without the
+    # environment variable below, or by an earlier compiler.
+    $previousCompile = $env:PYINSTALLER_COMPILE_BOOTLOADER
+    $env:PYINSTALLER_COMPILE_BOOTLOADER = '1'
+    try {
+        $spec = "pyinstaller==$Version"
+        if ($Uv) {
+            $code = Invoke-NativeStreaming $Uv.Source @('pip', 'install', '--python', $VenvPy,
+                '--no-cache', '--no-binary', 'pyinstaller', '--reinstall-package', 'pyinstaller',
+                '--no-deps', $spec)
+        } else {
+            $code = Invoke-NativeStreaming $VenvPy @('-m', 'pip', 'install', '--quiet',
+                '--no-cache-dir', '--no-binary', 'pyinstaller', '--force-reinstall',
+                '--no-deps', $spec)
+        }
+    } finally {
+        $env:PYINSTALLER_COMPILE_BOOTLOADER = $previousCompile
+    }
+    if ($code -ne 0) {
+        throw ("compiling the PyInstaller bootloader failed (exit $code); " +
+               '-StockBootloader builds with the installed one instead')
+    }
+    $after = Get-BootloaderHash $VenvDir $Bits
+    if (-not $after -or $after -eq $before) {
+        throw ("PyInstaller was reinstalled but its $Bits-bit bootloader was not rebuilt; " +
+               '-StockBootloader builds with the installed one instead')
+    }
+    Set-Content -LiteralPath $stamp -Value "$Version|$after" -Encoding ASCII
+    Write-Ok "own $Bits-bit bootloader built"
+}
+
 function Find-InnoSetup {
     <#
       Locate ISCC.exe (the Inno Setup command-line compiler). Returns the path
@@ -821,9 +899,13 @@ $deps = @('PySide6>=6.6', 'numpy>=1.24', 'pyserial>=3.5', 'pyusb>=1.2', 'pyftdi>
           'pyyaml>=6')   # OVT Diag definition packs (YAML authoring format)
 if ($Test -and -not $SkipTests) { $deps += 'pytest' }
 $DepsStamp = Join-Path $EnvDir '.ovtsuite-deps'
-if (Test-DepsCurrent $DepsStamp $deps) {
+# The stamp only says what was installed once, so PyInstaller is also run:
+# a broken one is removed and installed again.
+$PiVer = Get-PyInstallerVersion $EnvPy
+if ($PiVer -and (Test-DepsCurrent $DepsStamp $deps)) {
     Write-Ok 'requirements unchanged since the last install - skipped (-Update to refresh)'
 } else {
+    if (-not $PiVer) { Remove-BrokenPyInstaller $EnvDir }
     $upgrade = if ($Update) { @('--upgrade') } else { @() }
     if ($uvCmd) {
         $code = Invoke-NativeStreaming $uvCmd.Source (@('pip', 'install', '--python', $EnvPy) + $upgrade + $deps)
@@ -835,9 +917,14 @@ if (Test-DepsCurrent $DepsStamp $deps) {
     Save-DepsStamp $DepsStamp $deps
 }
 
-$r = Invoke-Native $EnvPy @('-m', 'PyInstaller', '--version')
-$PiVer = if ($r.Out) { ([string](@($r.Out) | Select-Object -Last 1)).Trim() } else { 'unknown' }
+$PiVer = Get-PyInstallerVersion $EnvPy
+if (-not $PiVer) {
+    throw "PyInstaller does not run in $EnvDir; -Clean rebuilds the environment"
+}
 Write-Ok "PyInstaller $PiVer"
+if (-not $StockBootloader) {
+    Install-OwnBootloader $EnvPy $EnvDir 64 $PiVer $uvCmd
+}
 
 # --------------------------------------------------------------------------
 # 3. Sync the Windows version resource with ovtsuite.__version__
@@ -884,32 +971,6 @@ if ($txt -ceq $VerOrig) {
 }
 
 # --------------------------------------------------------------------------
-# 3b. Layout catalogue: every full EDC16 binary in Reference\Binaries is
-#     examined so calibration-only reads can be tied to a known layout.
-#     Reference\Binaries is not shipped; when absent the checked-in
-#     ovtsuite\data\layouts.json.gz is used as is. --if-stale makes the
-#     tool skip the (slow) scan when none of the binaries, the ovtsuite
-#     modules it used, or the KB data has changed since the last run; its
-#     dependency record lives in build\.cache, so -Clean forces a rescan.
-# --------------------------------------------------------------------------
-if (Test-Path (Join-Path $Root 'Reference\Binaries')) {
-    Write-Step 'Layout catalogue (Reference\Binaries)'
-    # The tool reports each binary on stdout, which Invoke-NativeStreaming
-    # would return alongside the exit code; run it directly with the same
-    # stderr guard and echo its output indented.
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $global:LASTEXITCODE = 0
-    try {
-        & $EnvPy (Join-Path $Root 'tools\generate_layouts.py') --if-stale 2>&1 | ForEach-Object { Write-Ok "$_" }
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $previous
-    }
-    if ($code -ne 0) { throw 'layout catalogue generation failed' }
-} else {
-    Write-Step 'Skipping layout catalogue (no Reference\Binaries; using the checked-in one)'
-}
 
 # --------------------------------------------------------------------------
 # 3c. Help screenshots (-HelpShots): every picture in the help pages, made
@@ -936,7 +997,6 @@ if ($HelpShots) {
 # --------------------------------------------------------------------------
 $BuildModules = Join-Path $Root 'tools\build_modules.py'
 $AppRelease   = Join-Path $Root 'tools\app_release.py'
-$AppArchive   = Join-Path $Root 'Reference\AppReleases'
 $ModulesOut   = Join-Path $DistDir 'modules'
 $ModuleList   = ($Modules -join ',')
 if ($ModuleList -eq '') { $ModuleList = 'all' }
@@ -993,11 +1053,10 @@ if ($BaseOnly) {
     }
     Write-Step "Module packages ($ModuleList)"
     $pkArgs = @('packages', '--out', $ModulesOut, '--modules', $ModuleList)
-    # Signed packages are releases: each new version is kept in
-    # Reference\ModuleReleases, which tests\test_module_compat.py loads
-    # against every newer app (backwards compatibility).
+    # Signed packages are releases: each new version is kept in an archive
+    # that tests\test_module_compat.py loads against every newer app
+    # (backwards compatibility).
     if ($Unsigned) { $pkArgs += '--unsigned' }
-    else { $pkArgs += @('--archive', (Join-Path $Root 'Reference\ModuleReleases')) }
     Invoke-BuildModules $pkArgs 'module packaging'
 }
 
@@ -1067,7 +1126,8 @@ if ($running.Count -gt 0) {
 $CacheDir  = Join-Path $WorkDir '.cache'
 $ModeStamp = Join-Path $CacheDir 'pyinstaller-mode'
 $MainWork  = Join-Path $WorkDir 'ovtsuite'
-$BuildMode = "$layout|$window|PyInstaller $PiVer|$EnvPy"
+# (the bootloader too: swapping it must re-freeze an otherwise unchanged app)
+$BuildMode = "$layout|$window|PyInstaller $PiVer|$EnvPy|bootloader $(Get-BootloaderHash $EnvDir 64)"
 $LastMode  = if (Test-Path $ModeStamp) { ([string](Get-Content -Raw $ModeStamp)).Trim() } else { '' }
 if ((Test-Path $MainWork) -and $LastMode -ne $BuildMode) {
     Write-Ok 'build mode changed since the last build - discarding the PyInstaller cache'
@@ -1175,14 +1235,26 @@ if (-not $OneFile) {
             }
             $deps32  = @('pyinstaller>=6.6')
             $stamp32 = Join-Path $Env32 '.ovtsuite-deps'
-            if (Test-DepsCurrent $stamp32 $deps32) {
+            $PiVer32 = Get-PyInstallerVersion $EnvPy32
+            if ($PiVer32 -and (Test-DepsCurrent $stamp32 $deps32)) {
                 Write-Ok 'requirements unchanged - skipped'
             } else {
+                if (-not $PiVer32) { Remove-BrokenPyInstaller $Env32 }
                 $upgrade32 = if ($Update) { @('--upgrade') } else { @() }
                 $r = Invoke-Native $EnvPy32 (@('-m', 'pip', 'install', '--quiet') + $upgrade32 + $deps32)
                 if ($r.Code -ne 0) { throw "pip install failed ($($r.Code))" }
                 Save-DepsStamp $stamp32 $deps32
             }
+            if (-not $StockBootloader) {
+                $PiVer32 = Get-PyInstallerVersion $EnvPy32
+                if (-not $PiVer32) { throw "could not read the 32-bit PyInstaller version" }
+                Install-OwnBootloader $EnvPy32 $Env32 32 $PiVer32 $null
+            }
+            # a different bootloader discards the cached exe
+            $Loader32 = Get-BootloaderHash $Env32 32
+            $Loader32Stamp = Join-Path $BridgeWork 'bootloader-hash'
+            $LastLoader32 = if (Test-Path $Loader32Stamp) { ([string](Get-Content -Raw $Loader32Stamp)).Trim() } else { '' }
+            if ((Test-Path $BridgeWork) -and $LastLoader32 -ne $Loader32) { Clear-Tree $BridgeWork }
             # Built into build\bridge32 (kept between builds, like the main
             # app) rather than straight into dist\OVTSuite, which is cleared
             # every build: PyInstaller then finds nothing changed and skips the
@@ -1199,6 +1271,7 @@ if (-not $OneFile) {
             if ($code -ne 0) { throw "PyInstaller (32-bit) failed ($code)" }
             $bridgeExe = Join-Path $BridgeDist 'j2534bridge32.exe'
             if (-not (Test-Path -LiteralPath $bridgeExe)) { throw "$bridgeExe is missing" }
+            Set-Content -LiteralPath $Loader32Stamp -Value $Loader32 -Encoding ASCII
             Copy-Item -LiteralPath $bridgeExe -Destination (Join-Path $DistDir 'OVTSuite') -Force
             Write-Ok (Join-Path $DistDir 'OVTSuite\j2534bridge32.exe')
         } catch {
@@ -1533,34 +1606,7 @@ if ($NoInstaller) {
 }
 
 # --------------------------------------------------------------------------
-# 6a. Delta update packages: dist\OVTSuite-Update-<from>-to-<version>.zip, and
-#     this build's manifest kept in Reference\AppReleases for the next one
-# --------------------------------------------------------------------------
 $DeltasBuilt = @()
-if (-not $OneFile -and (Test-Path (Join-Path $DistDir 'OVTSuite\app-manifest.json'))) {
-    if ($NoDelta) {
-        Write-Step 'Skipping delta update packages (-NoDelta; Reference\AppReleases left alone)'
-    } else {
-        # tools\app_release.py auto: marks the versions published on GitHub
-        # released, drops the earlier build's packages from dist\, makes the
-        # delta from the newest RELEASED version older than this one (a
-        # version built but never published is skipped; a rebuild never makes
-        # one from itself), then archives this build's manifest. Unsigned:
-        # none made, nothing archived.
-        $title = 'Delta update packages'
-        if ($Unsigned) { $title += ' (none: -Unsigned, the app refuses unsigned ones)' }
-        Write-Step $title
-        $dArgs = @('auto', (Join-Path $DistDir 'OVTSuite'), '--out', $DistDir, '--archive', $AppArchive)
-        foreach ($f in @($DeltaFrom | ForEach-Object { "$_" -split ',' } | Where-Object { "$_".Trim() })) {
-            $dArgs += @('--from', $f.Trim())
-        }
-        if ($Unsigned) { $dArgs += '--unsigned' }
-        Invoke-AppRelease $dArgs 'delta update packages'
-        # this version's packages only (auto removed every earlier one)
-        $DeltasBuilt = @(Get-ChildItem -LiteralPath $DistDir -Filter "OVTSuite-Update-*-to-$AppVersion.zip" -File |
-                         ForEach-Object { $_.FullName })
-    }
-}
 
 # --------------------------------------------------------------------------
 # 6b. Release checksums: dist\SHA256SUMS.txt (+ .sig, the module signing key)

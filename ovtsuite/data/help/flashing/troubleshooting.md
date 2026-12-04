@@ -40,9 +40,9 @@ The error is shown in a **Flashing** dialog and on the status line.
 - **K-line:** try a lower **Speed**. For an older EDC16, try **Disable Fast
   Init**; for a later one, leave fast init on. A J2534 device does the init in
   hardware.
-- **CAN:** confirm the CAN rate (500000 for engine/transmission units). For a
-  comfort-CAN unit (the Cluster or ABS) a bus probe at **100000** can confirm
-  it is on the bus — see [Advanced](advanced.md#cluster-and-abs).
+- **CAN:** the flasher uses 500000 bit/s, the rate of the engine and
+  transmission CAN. For a unit on the Cluster or ABS bus, a bus probe
+  can show whether it answers — see [Advanced](advanced.md#cluster-and-abs).
 - Make sure nothing else is using the cable (the data logger, the sniffer,
   another program).
 
@@ -71,8 +71,8 @@ The same advice applies.
 
 ## The write finished but the car misbehaves
 
-- Read the unit again (**Add to <project>** puts the read in the project you
-  wrote from, as a new branch) and compare the two tabs: in the tab you
+- Read the unit again (**Add as a branch** or **Add as a new version** puts the read
+  in the project you wrote from) and compare the two tabs: in the tab you
   wrote, **File > Compare with open tab** and pick the read. For an EDC16, a post-write checksum warning on the status line may have
   scrolled past — a read-back comparison catches it.
 - Check that the file was made for this exact unit (part number and software

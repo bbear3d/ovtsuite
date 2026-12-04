@@ -57,7 +57,7 @@ EDC16_COMPLETION = "Write complete. Turn off the ignition for 5 seconds."
 EDC15_COMPLETION = "Write complete."
 
 #: Over CAN this ECU refuses a single 512 KB requestUpload -- it drops the session
-#: about a minute in -- and MPPS reads it as 8 x 64 KB uploads by address.
+#: about a minute in -- and other flashers read it as 8 x 64 KB uploads by address.
 CAN_UPLOAD_CHUNK = 0x10000
 
 

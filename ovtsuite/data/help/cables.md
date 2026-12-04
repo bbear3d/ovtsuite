@@ -24,6 +24,7 @@ the [flasher's overview](flashing.md) explains the rest of the dialog.
 | EDC15, older K-line EDC16, VDO cluster | An **FTDI** KKL cable (best), or a CH340/CH341 KKL cable |
 | Later CAN-init EDC16 over K-line | A **J2534** device (reliable hardware fast init), or an FTDI cable |
 | Any CAN unit (transmissions, Climatronic, C6 cluster, ABS, CAN EDC16) | A **Tactrix OpenPort 2.0** (or a registered J2534 device on Windows) |
+| Any CAN unit, with a cable you already have | A **Ross-Tech HEX-USB+CAN** in its normal mode (EDC16 tested) |
 | The cable in the car, driving from indoors | A KW-Dash [head unit](flashing/head-unit.md) over the network |
 
 An **FTDI** cable is the best K-line choice: it can be driven directly, which
@@ -31,11 +32,13 @@ lowers latency and makes sessions quicker, and it is the only kind that can
 hold the EDC16 **High** speed. A **CH340/CH341** cable works but is capped at
 the Medium speed. If you buy one cable for K-line, buy an FTDI one.
 
-The two pages below cover each kind in detail:
+The pages below cover each kind in detail:
 
 - [K-line (KKL) cables](cables/kline.md) — FTDI and CH34x, direct vs serial.
 - [J2534 devices and the OpenPort 2.0](cables/j2534.md) — including the
   OpenPort over USB on Linux and macOS, and Windows drivers.
+- [Ross-Tech HEX-USB+CAN over CAN](cables/hexcan.md) — CAN in the cable's
+  normal mode.
 
 ## Linux access
 

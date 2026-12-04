@@ -362,7 +362,7 @@ class SimulatorDialog(QtWidgets.QDialog):
         row2.addWidget(self.profile_box, 1)
         row2.addWidget(QtWidgets.QLabel("Transport:"))
         self.transport_box = QtWidgets.QComboBox()
-        self.transport_box.addItem("CAN", "tp20")
+        self.transport_box.addItem("CAN-Bus", "tp20")
         self.transport_box.addItem("K-line (serial)", "kline")
         # Name only the modules that really have a K-line responder.
         kline_titles = [(_trx.profile(n) if _is_trx(n) else _sim.profile(n)).title
@@ -633,7 +633,7 @@ class SimulatorDialog(QtWidgets.QDialog):
         except Exception as ex:
             self._log("(could not list devices: %s)" % ex)
         if self.dev_box.count() == 0:
-            self.dev_box.addItem("(no J2534 device found)", None)
+            self.dev_box.addItem("(no CAN interface found)", None)
 
     def _browse(self):
         from .. import recent as _recent
@@ -706,7 +706,7 @@ class SimulatorDialog(QtWidgets.QDialog):
         else:
             dev = self.dev_box.currentData()
             if dev is None:
-                QtWidgets.QMessageBox.warning(self, "Simulator", "Select a J2534 device.")
+                QtWidgets.QMessageBox.warning(self, "Simulator", "Select a CAN interface.")
                 return
             wire = {"tp20": "CAN (TP 2.0)"}.get(transport, "CAN (ISO-TP)")
             msg = ("This device will ANSWER on the bus as %s over %s, in %s mode, so "

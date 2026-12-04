@@ -210,3 +210,17 @@ def test_a_restore_also_removes_our_own_j2534_entry_but_not_the_shim():
     assert "Remove-OwnRegistration $d.Kind" in ps and "OWNUNREG|" in ps
     # ours = vendor OVT-Suite AND an ovtj2534_*.dll; the OVT Interface shim (OvtInterface_*.dll) is not
     assert "-notlike 'ovtj2534_*'" in ps
+
+
+def test_the_scanmatik_j2534_entry_is_never_set_aside_and_an_old_removal_is_repaired():
+    # the SM2 has no USB serial number: the binding is per port, the J2534 entry machine-wide,
+    # so a removed entry stayed gone when the SM2 was moved to another port
+    ps = _read("packaging", "j2534_driver", "j2534_driver.ps1")
+    assert re.search(r"Kind = 'openport';[^}]*SetAside = \$true", ps)
+    assert re.search(r"Kind = 'sm2';[^}]*SetAside = \$false", ps)
+    assert "SetAside = $dev.SetAside" in ps
+    assert "$d.State -eq 'other' -and $d.SetAside -and" in ps
+    # an entry set aside earlier comes back on any elevated run, the management window included
+    entry = ps.split("# ---- entry", 1)[1]
+    assert re.search(r"Repair-MakerRegistration\s+Show-Window", entry)
+    assert "if (Test-Admin) { Repair-MakerRegistration }" in entry

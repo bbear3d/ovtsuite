@@ -586,7 +586,7 @@ Qt). Help page: `ovtsuite/data/help/projects.md`.
 4. **Definitions and WinOLS** -- done: A2L / KP / OLS / DAM build a tree
    (`ovtsuite/definitions/`, `tests/test_definitions.py`); `.ols` opens as a
    project; project information (`info`), File > New project..., Add files.
-5. **Next**: the KWHack EEPROM editor's save inside a project; multi-version
+5. **Next**: the EEPROM editor's save inside a project; multi-version
    WinOLS projects (only the version embedded in the file is imported);
    retiring the native container writers (reading stays) once nothing in the
    app writes them.

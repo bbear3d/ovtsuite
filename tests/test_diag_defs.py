@@ -58,7 +58,9 @@ def test_bundled_addressing_c6_facts():
     # a generation the C6-only rows do not list keeps the convention rows only: no TP 2.0 dests there
     other = {m["addr"]: m for m in res.addressing("PQ35")}
     assert "09" in other and "08" in other and "tp20" not in other["08"] and "46" in other
-    assert "04" not in other                                      # C6-only row
+    # the K-line table now lists every VAG address as a convention row (04 among them), but it
+    # carries no TP 2.0 dest: that stays the C6 gateway's
+    assert "tp20" not in other["04"] and other["04"]["source"] == "convention"
 
 
 def test_bundled_module_variants_resolve_by_protocol():
@@ -70,7 +72,10 @@ def test_bundled_module_variants_resolve_by_protocol():
     assert kw["identification"]["record"] == "kw1281_blocks"
     tcu = res.module(D.Identity(addr="02", protocol="kwp2000"))
     assert D.as_int(tcu["kwp"]["session"]) == 0x86
-    assert res.module(D.Identity(addr="46", protocol="kwp2000")) == {}
+    # a module with no document of its own gets the generic KWP2000 defaults, which claim no variant
+    generic = res.module(D.Identity(addr="46", protocol="kwp2000"))
+    assert generic["source"] == "convention" and not generic.get("variants")
+    assert generic["kwp"]["sessions"] == [0x89, 0x81, 0x85]
 
 
 # ------------------------------------------------------------------ matching

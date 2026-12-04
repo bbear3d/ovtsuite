@@ -260,7 +260,7 @@ def test_bridge_set_pwm(monkeypatch):
     round-trips over the 32-bit bridge: item pairs, an overridden ioctl_id,
     and BridgeChannel's own uint32 value-masking all have to cross the pipe
     intact, since the real target DLL is the only thing that ever sees
-    them again (see ovtsuite/flash/sm2_gpt.py)."""
+    them again."""
     monkeypatch.setattr(B.J, "PassThru", FakePassThru)
     dev = J.BridgePassThru("fake.dll", proc=PipeProc("fake.dll"))
     ch = dev.connect(J.CAN, 500000)

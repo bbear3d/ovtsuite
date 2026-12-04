@@ -8,6 +8,8 @@ import ctypes
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ovtsuite.flash import ftdi as F  # noqa: E402
@@ -207,11 +209,79 @@ def test_pyftdi_reconfigure_keeps_fixed_latency(monkeypatch):
         pass
 
     monkeypatch.setattr(ftdi, "_pyftdi", lambda: Ftdi)
-    import pyftdi.serialext as se
+    se = pytest.importorskip("pyftdi.serialext")      # not in every dev environment
     monkeypatch.setattr(se, "serial_for_url", lambda *a, **k: Port())
     port = ftdi.open_pyftdi("ftdi://0x0403:0x6001:X/1")
     calls.clear()
+    port._baudrate = 124800                             # a baud change
     port._reconfigure_port()
     assert calls[0] == ("pyftdi-reconfigure",)
     assert calls[-2:] == [("dyn", ftdi.LATENCY_MS, ftdi.LATENCY_MS, 0),
                           ("timer", ftdi.LATENCY_MS)]
+
+
+def test_pyftdi_timeout_change_leaves_the_chip_alone(monkeypatch):
+    """pyserial calls _reconfigure_port for a timeout change too. Rewriting the
+    baud rate while a frame is going out corrupts it (KLine shortens the read
+    timeout straight after each batched write), so nothing may reach the chip
+    unless a line setting changed."""
+    from ovtsuite.flash import ftdi
+
+    calls = []
+
+    class Udev:
+        def set_dynamic_latency(self, *a):
+            calls.append("latency")
+        def set_latency_timer(self, ms):
+            calls.append("latency")
+
+    class Port:
+        udev = Udev()
+        _timeout, _baudrate, _bytesize, _parity, _stopbits = 1.0, 10400, 8, "N", 1
+        _xonxoff = _rtscts = False
+        def _reconfigure_port(self):
+            calls.append(("chip", self._baudrate, self._parity))
+
+    monkeypatch.setattr(ftdi, "_pyftdi", lambda: object())
+    se = pytest.importorskip("pyftdi.serialext")      # not in every dev environment
+    monkeypatch.setattr(se, "serial_for_url", lambda *a, **k: Port())
+    port = ftdi.open_pyftdi("ftdi://0x0403:0x6001:X/1")
+    calls.clear()
+    port._timeout = 0.25
+    port._reconfigure_port()
+    assert calls == []
+    port._baudrate = 124800
+    port._reconfigure_port()
+    assert calls[0] == ("chip", 124800, "N")
+    calls.clear()
+    port._reconfigure_port()
+    assert calls == []
+    port._parity = "E"                                  # the VDO cluster's switch
+    port._reconfigure_port()
+    assert calls[0] == ("chip", 124800, "E")
+
+
+def test_hex_usb_is_recognised_and_capped_below_high(monkeypatch):
+    """A Ross-Tech HEX-USB has an FTDI chip, but in dumb mode its K-line side
+    does not reach High (bench: clean at 153600, corrupt at 187500 and up)."""
+    from ovtsuite.flash import ftdi, gui_flash
+
+    hex_url = "ftdi://0x0403:0xfa24:RT000001/1"
+    kkl_url = "ftdi://0x0403:0x6001:A1/1"
+    assert ftdi.is_hex_usb(hex_url) and not ftdi.is_hex_usb(kkl_url)
+    assert not gui_flash.cable_allows_high(hex_url)
+    assert gui_flash.cable_allows_high(kkl_url)
+
+    monkeypatch.setattr(ftdi, "list_d2xx_devices", lambda: [
+        ("FTDI:RT000001", "FTDI:RT000001 — Ross-Tech HEX-USB, S/N RT000001 (FTDI direct)"),
+        ("FTDI:A1", "FTDI:A1 — FT232R USB UART, S/N A1 (FTDI direct)")])
+    assert ftdi.is_hex_usb("FTDI:RT000001") and not ftdi.is_hex_usb("FTDI:A1")
+
+    from serial.tools import list_ports
+
+    class P:
+        def __init__(self, device, pid):
+            self.device, self.vid, self.pid, self.description = device, 0x0403, pid, ""
+    monkeypatch.setattr(list_ports, "comports", lambda: [P("COM2", 0xFA24), P("COM3", 0x6001)])
+    assert ftdi.is_hex_usb("COM2") and not ftdi.is_hex_usb("COM3")
+    assert not gui_flash.cable_allows_high("COM2")

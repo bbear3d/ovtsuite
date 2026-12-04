@@ -64,6 +64,7 @@ def _kline(port, direct=True):
     k._timeout = 2.0
     k._trace = None
     k.prefer_fast_init = True
+    k.fast_target = 0x10                      # what KLine.__init__ sets
     k.direct = direct
     k.port = port
     k.last_sync = -1

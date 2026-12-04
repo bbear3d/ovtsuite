@@ -24,11 +24,13 @@ class ImageError(Exception):
     pass
 
 
-def normalize(data: bytes):
+def normalize(data: bytes, recognize: bool = True):
     """Return a full 2 MB EDC16 image built from ``data`` (512 KB / 1 MB / 2 MB).
 
     Raises :class:`ImageError` if the size is unsupported or the last 512 KB
-    isn't a recognizable EDC16 calibration binary.
+    isn't a recognizable EDC16 calibration binary. ``recognize=False`` (the
+    flasher's "Override binary detection") skips only that recognition test:
+    the size must still be one of the three.
     """
     n = len(data)
     if n == FULL_SIZE:
@@ -46,8 +48,8 @@ def normalize(data: bytes):
     # the flash writes); with the EDC16 module installed, its checksum layout
     # must be readable too.
     cs = _registry.checksum("edc16")
-    if (_edc16.find_cal_marker(bytes(candidate), CAL_START, FULL_SIZE) < 0
-            or (cs is not None and not cs.is_supported(bytes(candidate)))):
+    if recognize and (_edc16.find_cal_marker(bytes(candidate), CAL_START, FULL_SIZE) < 0
+                      or (cs is not None and not cs.is_supported(bytes(candidate)))):
         raise ImageError(
             "The last 512 KB isn't a recognizable EDC16 calibration image (no "
             "0xCAFECADE-anchored checksum layout). If this is an EDC15 file it "

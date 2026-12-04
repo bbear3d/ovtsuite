@@ -58,10 +58,9 @@ CAN frames of a Cluster or ABS read, for a security exchange say, turn on the
 [flash trace](#tracing-a-session); it covers every unit.)
 
 - **Probe the bus instead of reading** turns **Read flash** into a probe: it
-  sends one TP 2.0 setup to the unit's address at the chosen CAN rate and
+  sends one TP 2.0 setup to the unit's address at the flasher's CAN rate (500000 bit/s) and
   reports every frame seen for about two seconds — to find out whether the
-  unit answers, and on which CAN id. Nothing is read or changed. Set the CAN
-  rate to **100000** to test the C6 comfort CAN. While it is ticked the
+  unit answers, and on which CAN id. Nothing is read or changed. While it is ticked the
   **Advanced** section stays open.
 
 ## Tracing a session

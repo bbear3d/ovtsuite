@@ -9,7 +9,7 @@ command set (ovtsuite/diag/kw1281.py) without a car.
 
 Modelled on the MockEdc15 in test_datalog.py (5-baud init at 9600, ident
 blocks, 29 -> E7, 07 -> FC, 05) and extended with the whole block set
-KWHack's KW1281Dialog uses: 21/22/2A adaptation, 2B login, 10 coding,
+the KW1281 dialog uses: 21/22/2A adaptation, 2B login, 10 coding,
 04 actuator test, 28 basic setting, 19/03/01 memory reads, 1A EEPROM write.
 """
 from ovtsuite.flash.transport import KLineTimeout, adjust_parity

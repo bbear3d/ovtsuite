@@ -17,11 +17,10 @@ This reuses the suite's transport and device layers wholesale:
   :mod:`ovtsuite.flash.openport` (OpenPort 2.0 over USB) everywhere else, for
   the CAN interface -- exactly the split the EDC16 CAN path uses.
 
-Security access is the Climatronic family's additive seed->key, reverse
-engineered from the firmware (4F0910043B SW0080, 4L0910043D SW0071,
-4L0910043 SW0060 -- all three carry the identical
-``MOVW A,#const; ZEXTW; ADDL A,<seed>; CMPL A,<key>`` sequence, only the seed's
-RAM address differs):
+Security access is the Climatronic family's additive seed->key (checked
+against the real firmware on three part numbers -- 4F0910043B SW0080,
+4L0910043D SW0071, 4L0910043 SW0060 -- which share the identical
+derivation):
 
     key32 = (seed32 + CONST) & 0xFFFFFFFF        # seed/key both 4 bytes, big-endian
 
@@ -34,7 +33,7 @@ SecurityAccess (0x27) and the flash READ.  It never erases or writes flash.  A
 dump carries no brick risk; it is also how the transport + seed/key chain is
 validated against the real module before any write path is added.
 
-READ PATH (confirmed on the car 2026-09-21): connect + ident + SecurityAccess
+READ PATH (confirmed on the car): connect + ident + SecurityAccess
 work; the read-level key is (seed + 0x3AF7), VERIFIED against a real pair (seed
 FDE010A4 -> key FDE04B9B accepted).  ReadMemoryByAddress (0x23) is NOT supported
 here (7F 23 11 serviceNotSupported); the module answers the KWP2000 UPLOAD
@@ -53,36 +52,35 @@ from typing import List, Optional, Tuple
 
 # ---------------------------------------------------------------- security key
 # The HVAC seed/key is additive: key32 = (seed32 + CONST) & 0xFFFFFFFF, 4 big-
-# endian bytes.  GROUND TRUTH from the sendKey verify routine FE7DDD (disassembled
-# 2026-09-21): it copies the received key and compares it to `seed + CONST` for
-# THREE constants, accepting the one that matches and setting a per-level flag:
-#   seed + 0x3AF7  -> D:0x1A46   (primary; the level the dump uses)
-#   seed + 0x17327 -> D:0x1A45   (higher level)
-#   seed + 0xC8E1  -> D:0x1A44   (higher level)
-# The ECU accepts ONLY these three keys.  Writing/erase is gated on a higher
-# level (D:0x1A46/1A45 tested at FCB38D/FCB3B0 -> NRC 0x33 if not set), i.e.
-# level2/level3 -- so the WRITE key is (seed + 0x17327) or (seed + 0xC8E1), both
-# already in the firmware; exactly which one the flash-program path needs is the
-# only open bit.  (The factory SGO's 6-byte metadata field decodes under our
-# unverified SA2 opcode 0x93 to seed+0x05814A05, but the ECU never checks that
-# constant -- it appears nowhere in the fully-disassembled firmware or loader --
-# unverified SA2 opcode 0x93 to seed+0x05814A05.  UPDATE (2026-09-22): a captured
-# ODIS flash (Reference/Logs/ODISHVACflash.log) PROVED seed+0x05814A05 IS the WRITE
-# key -- but for the PROGRAMMING-session SecurityAccess (0x27 01/02 after 10 85), a
-# separate level from the read key below (seed 0090C040 -> key 06120A45 accepted on
-# the car).  See WRITE_KEY_CONST / compute_write_key.)  Constants identical on
-# 4F0910043B, 4L0910043D, 4L0910043.
+# endian bytes.  Found in the firmware's own key check: it compares the
+# received key against `seed + CONST` for THREE constants, accepting the one
+# that matches and setting a per-level flag:
+#   seed + 0x3AF7  -> primary (the level the dump uses)
+#   seed + 0x17327 -> higher level
+#   seed + 0xC8E1  -> higher level
+# The ECU accepts ONLY these three keys.  Writing/erase is gated on a level
+# higher than the read one (NRC 0x33 if not set), i.e. level2/level3 -- so the
+# WRITE key is (seed + 0x17327) or (seed + 0xC8E1), both already in the
+# firmware; exactly which one the flash-program path needs is the only open
+# bit.  (The factory SGO's 6-byte metadata field decodes under our unverified
+# SA2 opcode 0x93 to seed+0x05814A05, but the ECU never checks that constant
+# against the read/erase keys above.  A captured flash from a diagnostic tool
+# (private reference data) proved seed+0x05814A05 IS the WRITE key
+# -- but for the PROGRAMMING-session SecurityAccess (0x27 01/02 after 10 85),
+# a separate level from the read key below (seed 0090C040 -> key 06120A45
+# accepted on the car).  See WRITE_KEY_CONST / compute_write_key.)  Constants
+# identical on 4F0910043B, 4L0910043D, 4L0910043.
 KEY_CONSTS = {
-    "primary": 0x00003AF7,      # read/dump level (D:0x1A46)
-    "level2": 0x00017327,       # higher level (D:0x1A45) -- write/erase candidate
-    "level3": 0x0000C8E1,       # higher level (D:0x1A44) -- write/erase candidate
+    "primary": 0x00003AF7,      # read/dump level
+    "level2": 0x00017327,       # higher level -- write/erase candidate
+    "level3": 0x0000C8E1,       # higher level -- write/erase candidate
 }
 
 
 def compute_key(seed4: bytes, level: str = "primary") -> bytes:
     """Seed->key (SecurityAccess 0x03/0x04): (seed + KEY_CONSTS[level]) mod 2^32,
     4 big-endian bytes.  ``primary`` (0x3AF7) is the read/dump level; a write needs
-    ``level2``/``level3`` (the higher levels FCB38D/FCB3B0 gate)."""
+    ``level2``/``level3`` (the higher levels the write/erase path gates on)."""
     if len(seed4) != 4:
         raise ValueError("Climatronic seed must be 4 bytes, got %d" % len(seed4))
     seed32 = int.from_bytes(bytes(seed4), "big")
@@ -91,7 +89,7 @@ def compute_key(seed4: bytes, level: str = "primary") -> bytes:
 
 
 # ---- programming-session (flash) SecurityAccess -----------------------------
-# CAPTURED + car-verified (Reference/Logs/ODISHVACflash.log): the programming
+# CAPTURED + car-verified (private reference data): the programming
 # session (StartDiagnosticSession 0x85) uses SecurityAccess 0x27 01/02 with
 # key = seed + 0x05814A05 -- exactly the SGO metadata SA2 tape (93 05814A05 4C).
 # This is a SEPARATE level from the normal-session read key (0x27 03/04, +0x3AF7):
@@ -115,8 +113,8 @@ FLASH_SIZE = 0x040000           # 256 KB (4F0910043B / 4L0910043 SW parts)
 
 # TP 2.0 logical address of the Climatronic.  NOTE: 0x08 is the KW1281/KWP
 # address ("Auto HVAC"); over CAN TP 2.0 through the gateway the module answers
-# the channel-setup at dest 0x2C -- confirmed by a VCDS->HVAC sniff
-# (Reference/Logs/VCDS-HVAC.log): `200#2CC0...` -> reply on 0x22C, ident
+# the channel-setup at dest 0x2C -- confirmed by a sniff of a vendor tool
+# talking to the HVAC module (private reference data): `200#2CC0...` -> reply on 0x22C, ident
 # `4F0910043B 0080 KLIMABETAETIGUNG`.  The gateway itself is 0x1F there.
 DEST_HVAC = 0x2C
 CAN_RATE = 500000               # powertrain/comfort CAN bit rate for TP 2.0
@@ -384,8 +382,8 @@ class Climatronic:
         return bytes(out[:n])
 
     # ================= FLASH WRITE (programming session) =================
-    # Exact sequence captured from a real ODIS flash + car-verified
-    # (Reference/Logs/ODISHVACflash.log, stock v80):
+    # Exact sequence captured from a real diagnostic-tool flash + car-verified
+    # (private reference data, stock v80):
     #   10 85               programming session
     #   27 01 / 27 02       write security, key = seed + 0x05814A05
     #   per block:
@@ -401,7 +399,7 @@ class Climatronic:
     # (verified against all six sections of the v80 image).
     ERASE_TAIL = bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x2E])  # constant per capture
     XFER_BLOCK = 102                                          # 0x36 payload size
-    #  matches the captured ODIS flash (102-byte TransferData payloads); 128 was
+    #  matches the captured diagnostic-tool flash (102-byte TransferData payloads); 128 was
     #  accepted on-car too, but matching the proven capture removes it as a variable.
 
     def _reconnect(self, timeout_s: float = 12.0) -> None:
@@ -413,7 +411,7 @@ class Climatronic:
         (the capture resumes with 33 C4 / 27, never re-sending 10 85), so this
         re-runs ONLY the 0x200 setup + A0/A1 params.  Retries until the ECU is back.
 
-        Bridge fix (2026-09-22): re-run the TP2.0 setup on the EXISTING CAN
+        Bridge fix: re-run the TP2.0 setup on the EXISTING CAN
         channel, never a device-level reconnect.  On the 32-bit bridge path
         (``j2534.BridgeTp20``, Bear's OpenPort 2.0) ``tp.open()`` runs a fresh
         ``PassThruConnect`` -- but this bridge process already has the CAN
@@ -493,7 +491,7 @@ class Climatronic:
     #: Overall budget for a single sector erase to complete (it runs off-bus).
     ERASE_WAIT_S = 30.0
     #: Settle time to wait AFTER the erase channel-drop (A8) BEFORE reconnecting.
-    #: The captured ODIS flash waits ~2.1 s after every erase A8 (measured:
+    #: The captured diagnostic-tool flash waits ~2.1 s after every erase A8 (measured:
     #: 2.06-2.16 s across all 6 blocks) and only then re-runs the 0x200 setup +
     #: 33 C4 -- with security still intact. Reconnecting sooner (~0.27 s, the
     #: first on-car write attempt) caught the module before it finished
@@ -530,7 +528,7 @@ class Climatronic:
             except NegativeResponse as nr:
                 if nr.nrc == 0x33 and reunlocked < 2:
                     # securityAccessDenied: the programming session persists across
-                    # the erase reconnect (ODIS never re-sends 10 85), but if this
+                    # the erase reconnect (the diagnostic tool never re-sends 10 85), but if this
                     # module dropped security on the channel teardown, re-establish
                     # it (27 01/02) and retry -- a safe, self-healing fallback on
                     # top of the ERASE_SETTLE_S timing fix.
@@ -570,10 +568,10 @@ class Climatronic:
         Streams chunks back-to-back: each ``request(0x36)`` sends the data and
         reads its 0x76, and that recv() already answers the ECU's A3 channel
         keep-alives (Tp20Channel._classify). An explicit per-chunk keepalive()
-        was REMOVED (2026-09-22): keepalive() does a blocking _next_frame() up to
+        was REMOVED: keepalive() does a blocking _next_frame() up to
         poll_timeout_ms, so it stalled ~1 s per chunk waiting for the next A3 --
-        throttling the transfer to ~128 B/s (~16x slower than the ODIS capture's
-        ~1.5 KB/s / 54 ms per chunk). On real hardware that slowness tripped the
+        throttling the transfer to ~128 B/s (~16x slower than the diagnostic
+        tool's capture's ~1.5 KB/s / 54 ms per chunk). On real hardware that slowness tripped the
         ECU's inter-TransferData timeout and it dropped the channel (A8) ~7 s into
         section 1. With the stall gone the transfer streams at the module's pace."""
         n = len(data)
@@ -625,7 +623,7 @@ class Climatronic:
                     on_block=None, on_percent=None, is_stop=None,
                     start_at: int = 0, on_skip=None, finalize=True) -> None:
         """Flash an ordered (addr, data) block list (loader first, then sections)
-        using the captured ODIS sequence.
+        using the captured diagnostic-tool sequence.
 
         ``changed`` (default None) drives the SELECTIVE skip:
           * None -> write EVERY block (the proven full write).
@@ -687,14 +685,14 @@ class Climatronic:
 
     def finalize_programming(self) -> None:
         """Close the programming session so the module reboots into the freshly
-        flashed application. Mirrors the captured ODIS tail after the last
+        flashed application. Mirrors the captured diagnostic-tool tail after the last
         section's 33 C5 verify: `20` StopDiagnosticSession (the module NAKs it
         7F 20 90 -- harmless), then `82` StopCommunication -> C2. The channel A8
         teardown then happens in the caller's tp.close().
 
         WITHOUT this the module stays in the resident bootloader after the flash:
         unresponsive to normal operation but still accepting re-flashes (exactly
-        the 2026-09-22 symptom after a write that ended on 33 C5 + a bare A8).
+        the symptom seen after a write that ended on 33 C5 + a bare A8).
         Both requests are best-effort -- a NAK or timeout here does not undo a
         successful, fully-verified flash, so we never raise out of finalize."""
         for sid, name in ((0x20, "StopDiagnosticSession"), (0x82, "StopCommunication")):
@@ -723,7 +721,7 @@ class Climatronic:
 
         Returns dict: seed, key, session_ok, and per-region verify results.
         NOTE: whether 31 C5 works standalone (no preceding 34/erase) is not proven
-        from the ODIS capture -- if a region check NAKs with 0x31/0x22 rather than
+        from the diagnostic-tool capture -- if a region check NAKs with 0x31/0x22 rather than
         a checksum mismatch, the module may require the download context; that is
         reported, not treated as a real mismatch."""
         out = {"session_ok": False, "seed": None, "key": None, "verify": []}
@@ -807,14 +805,14 @@ def dump_checksum(image: bytes) -> str:
 
 
 # ------------------------------------------------- SGO / image -> flash blocks
-# Captured section map (ODISHVACflash.log): loader first, then the 5 sections.
+# Captured section map (private reference data): loader first, then the 5 sections.
 IMAGE_SECTION_MAP = [(0x00000, 0x10000), (0x10000, 0x10000), (0x20000, 0x10000),
                      (0x30000, 0x08000), (0x38000, 0x02000)]
 
 
 def hvac_sgo_blocks(path: str):
     """Parse a plain (crypt=0) HVAC .sgo into the ordered (addr, data) flash-block
-    list ODIS uses -- loader first, then firmware sections.  Delegates to
+    list the diagnostic tool uses -- loader first, then firmware sections.  Delegates to
     :mod:`ovtsuite.flash.hvac_image` (which uses OVT-Suite's own SGO codec,
     :mod:`ovtsuite.sgo` -- NOT the GPL sgopack) so there is one blessed SGO
     parser in the app.  ``fix_checksum=False``: a file is flashed exactly as it

@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Embedded EDC15 RAM loaders (from KWHack ``KWHack.Core/vendor-kw1281test/EDC15``).
+"""Embedded EDC15 RAM loaders .
 
 Provenance: the ``Loader-*`` programs are kw1281test's (MIT, Greg Menounos);
 ``Edc15FlashLoader.bin`` (EDC15P.FLD) comes from fjvva's ecu-tool
@@ -12,8 +12,8 @@ its MIT licence. Both are credited in Help > About (``ovtsuite.credits``).
 
 The ECU only executes an uploaded loader whose C167 boot-ROM checksum comes out
 to EFCD8631; ``patch_loader`` appends the 4-byte correction (and end pointer)
-exactly like KWHack's ``Edc15VM.GetLoaderFromResource``. The whole-chip flash
-loader is sent raw (KWHack's ``SendLoader`` does not patch it).
+as the boot ROM expects. The whole-chip flash
+loader is sent raw (it is not patched).
 """
 import base64
 
@@ -161,7 +161,7 @@ def eeprom_loader() -> bytes:
     return patch_loader(_decode(_EEPROM_LOADER_B64))
 
 
-# ---- boot-ROM checksum correction (KWHack Edc15VM.GetLoaderFromResource) ----
+# ---- boot-ROM checksum correction  ----
 def _get_word(buf, ix):
     return buf[ix] | (buf[ix + 1] << 8)
 

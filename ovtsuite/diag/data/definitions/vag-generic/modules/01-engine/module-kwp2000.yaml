@@ -1,5 +1,5 @@
 # Engine control units that speak KWP2000 (EDC16 over K-line or TP 2.0).
-# The variant block is what the KWHack K-line captures of VCDS against an
+# The variant block is what the K-line captures of VCDS against an
 # EDC16 (038997016T) showed; another KWP2000 engine family (ME7.x) may differ
 # and gets its own document, matched on its part numbers, when captured.
 kind: module
@@ -11,6 +11,7 @@ identification:
 kwp:
   session: 0x89
   header: 0x10
+  fast: true               # batched writes, short gaps: the EDC16 takes them (the other K-line modules are asked at the standard timing)
 variants:
   adaptation: routine_b8
   actuator_tests: routine_b8
@@ -23,4 +24,4 @@ security:
   functions_needing_security: [adaptation, actuator_tests, basic_settings]
   functions_needing_login: [coding]
 source: capture
-note: "KWHack docs/KWP2000-Sniffing.md: adaptation / actuator tests / basic settings run through the 31 B8/B9/BA/BB routine family, coding and login through the 3B 9A record, security access is 27 with key = seed + code."
+note: "K-line sniffing: adaptation / actuator tests / basic settings run through the 31 B8/B9/BA/BB routine family, coding and login through the 3B 9A record, security access is 27 with key = seed + code."

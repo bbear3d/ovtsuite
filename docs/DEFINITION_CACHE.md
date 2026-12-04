@@ -69,7 +69,7 @@ catalogue is the natural source; `tools/catalogue_sgo*.py` already walk it).
 On load, hash the image (2 MB, ~5 ms) and look it up; a hit gives the same
 `family`/`region` the record above would, and skips identification.
 
-Limits found while checking real files (`Reference/Binaries`):
+Limits found while checking real files (private reference data):
 * **Only exact-stock matches.** Hashing "everything outside the calibration
   region" does NOT identify tunes: the three LQ variants (`LQ`, `acstart016_patch`,
   `accode16_patch`) share a calibration hash (`9240c6a9`) but differ in the code

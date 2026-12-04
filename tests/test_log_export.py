@@ -7,7 +7,7 @@
 numbers), a log split over files or logs, a switch's bytes as text, and the window.
 
 The classic layout is checked against a model of how a simple viewer reads it (a Delphi
-log viewer, read from its disassembly): the rows holding the word ``Marker`` in their first
+log viewer's own file format): the rows holding the word ``Marker`` in their first
 cell count the logs; a log's header is the six rows before its ``Marker`` row; the row two
 below the date holds ``Group`` in its second cell and a block number from the cell after it."""
 import csv
@@ -294,7 +294,7 @@ def test_the_native_layout_of_a_stored_log_is_a_plain_copy(app, prefs, tmp_path,
     from PySide6 import QtWidgets
     from ovtsuite.datalog import gui_export as GE
     src = str(tmp_path / "src.csv")
-    LF.write_kwhack(src, _log(((1, 4),)))
+    LF.write_native(src, _log(((1, 4),)))
     raw = open(src, "rb").read() + b"# kept exactly\n"
     out = str(tmp_path / "copy.csv")
     monkeypatch.setattr(GE.ExportDialog, "exec", lambda self: QtWidgets.QDialog.DialogCode.Accepted)

@@ -18,15 +18,42 @@ An FTDI cable is the better choice:
   noticeably quicker. The app does this by itself when it can; such a cable is
   listed as **(FTDI direct)**.
 - It is the **only** kind that can hold the EDC16 **High** speed (244898
-  baud).
+  baud). The Ross-Tech HEX-USB below is the exception.
 
 A directly-driven FTDI cable that another program already holds is listed with
 **(in use)** — close the other program.
 
-If the direct route is not available, an FTDI cable still works through the
-ordinary serial port (a `COM` port on Windows, `/dev/ttyUSB*` on Linux,
-`/dev/cu.*` on macOS); it is then listed by its port name. You lose only the
-lower latency.
+When the direct route is available, the cable is listed **only** as
+**(FTDI direct)**: its ordinary serial port (the `COM` port on Windows,
+`/dev/ttyUSB*` on Linux, `/dev/cu.*` on macOS) is left out of the list, so one
+cable does not appear twice. If the direct route is not available, an FTDI
+cable still works through that serial port and is listed by its port name. You
+lose only the lower latency. (A CH340/CH341 cable is not affected: on Windows
+and Linux it is listed by its serial port as always.)
+
+A port you chose earlier that is no longer listed, such as an FTDI cable's
+`COM` port, is replaced by the first entry in the list when you next open the
+dialog: pick the **(FTDI direct)** entry once and it is remembered.
+
+## Ross-Tech HEX-USB (HEX-USB+CAN)
+
+The older Ross-Tech interfaces with an FTDI chip can be used for K-line **in
+dumb mode** only, where the cable passes the K-line straight through. In the
+usual "intelligent" mode it ignores what the flasher sends: nothing comes
+back, not even an echo.
+
+A **HEX-USB+CAN** chosen as an **FTDI direct** entry is switched to dumb mode
+and back by the app: see [HEX-USB+CAN](hexcan.md#using-it-over-k-line). For
+another Ross-Tech interface, or when the cable is used through its **COM**
+port, switch it with VCDS on Windows: in **Options**, run **Test**, turn off **Boot
+in intelligent mode** (on some interfaces: turn on **Forced Dumb Mode**), run
+**Test** again and save. Then connect the cable to this computer. In the
+**Port** list it is shown by its USB name, *Ross-Tech HEX-USB*. Restore the
+setting in VCDS when you want its normal behaviour back. The HEX-V2 and
+HEX-NET have no dumb mode and cannot be used.
+
+It **cannot hold the High speed**, although its chip is FTDI: the flasher
+removes **High** and the cable runs at **Medium** or **Low**.
 
 ## CH340 / CH341 cables
 
@@ -55,6 +82,14 @@ cable the app does this with a break pulse; it is the default. The **Disable
 Fast Init** box forces the 5-baud slow init for older ECUs. A J2534 device
 (below) does the fast init in hardware, which is more reliable — worth using
 for a stubborn later EDC16.
+
+[OVT Diag](../diag.md) chooses the init per module. A module normally gets the
+5-baud init (odd parity, then even if nothing answers; most modules answer odd,
+the Bosch RB4/RB8 cluster wants even). A module whose row says `init: fast`, or
+that answered a fast init last time, is woken by the fast init addressed to its
+request address -- on a serial cable, and on a J2534 device when the row asks for
+it -- and falls back to the 5-baud init when nothing answers. **Connect by
+address > Advanced** sets the init, the parity and the baud rate by hand.
 
 ## J2534 for K-line
 

@@ -32,7 +32,7 @@ keeps, so an installed module keeps working across app updates:
   fallback (e.g. a provider method), never assumed present.
 * ``ModuleSpec`` fields only get added, with defaults; an older module's
   ``module.py`` always still constructs one.
-* Released packages are kept (``Reference/ModuleReleases``) and
+* Released packages are kept (private reference data) and
   ``tests/test_module_compat.py`` loads every one of them against the
   current app.
 """

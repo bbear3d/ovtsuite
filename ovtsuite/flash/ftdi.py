@@ -3,13 +3,13 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Direct FTDI access for K-line cables (the KWHack ``FtdiInterface`` port).
+"""Direct FTDI access for K-line cables.
 
 Going through the OS serial driver leaves the chip's *latency timer* at its
 16 ms default: the FT232 holds received bytes until its USB buffer fills or
 the timer expires, so every K-line reply -- and every echo the tester has to
-drain before it can send the next byte -- costs up to 16 ms.  KWHack talks to
-the chip directly and sets the timer to 2 ms; that is what makes its
+drain before it can send the next byte -- costs up to 16 ms.  Talking to
+the chip directly sets the timer to 2 ms; that is what makes
 KWP2000 sessions snappy.  Two routes give the same thing here, both exposing
 the pyserial ``Serial`` surface :class:`ovtsuite.flash.transport.KLine`
 already drives (``read`` / ``write`` / ``flush`` / ``timeout`` / ``baudrate`` /
@@ -23,10 +23,10 @@ already drives (``read`` / ``write`` / ``flush`` / ``timeout`` / ``baudrate`` /
   beside the executable is still used when System32 has none.  Port names
   ``FTDI:<serial>`` (``FT_OpenEx`` by serial number) and ``FTDIIDX:<n>``
   (``FT_Open`` by enumeration index, for cables with a blank serial -- common
-  on cheap KKL cables, and the same rule KWHack applies).
+  on cheap KKL cables).
 * :class:`pyftdi` route -- the BSD-licensed ``pyftdi`` package speaks the
   chip's USB vendor protocol through libusb, bypassing the OS driver entirely
-  (Linux, macOS; what KWHack's ``FtdiLibUsbInterface`` does for cables Apple's
+  (Linux, macOS; for cables Apple's
   driver allow-list ignores).  Port names are pyftdi URLs,
   ``ftdi://<vid>:<pid>:<bus>:<addr>/1``.  On Windows pyftdi needs a WinUSB
   driver bound to the cable, which would take it away from the VCP driver, so
@@ -45,12 +45,15 @@ import sys
 import time
 import types
 from typing import List, Optional, Tuple
+from .usbscan import one_at_a_time
 
-LATENCY_MS = 2                       # KWHack: FT_SetLatencyTimer(handle, 2)
+LATENCY_MS = 2                       # FT_SetLatencyTimer(handle, 2)
 FTDI_VID = 0x0403
-# Non-standard PIDs the D2XX driver / pyftdi must be told about (KWHack
-# KnownFtdiDevices.NonStandard).
-KNOWN_NONSTANDARD = [(0x0403, 0xFA24, "Ross-Tech HEX-USB")]
+# Non-standard PIDs the D2XX driver / pyftdi must be told about.
+KNOWN_NONSTANDARD = [(0x0403, 0xFA24, "Ross-Tech HEX-USB"),
+                     # a clone of the HEX that speaks the same K-line command set
+                     # (kw1281test PR 211); not a Ross-Tech cable, so is_hex_usb is False
+                     (0x0403, 0xFA3F, "VasyaDiagnost Car2diag")]
 D2XX_PREFIXES = ("FTDI:", "FTDIIDX:")
 PYFTDI_PREFIX = "ftdi://"
 
@@ -108,14 +111,27 @@ def _bundled_dirs() -> List[str]:
 
 
 def _lib_names() -> List[str]:
-    """Candidates in load order: the copy the FTDI driver package installed
-    (System32), then a copy placed beside the app.
+    """Candidates in load order: an explicit override, then the copy the
+    FTDI driver package installed (System32), then a copy placed beside
+    the app.
 
     On 64-bit Windows FTDI's driver (ftdibus.inf, CDM 2.12) copies the 64-bit
     ``ftd2xx64.dll`` into System32 RENAMED ``ftd2xx.dll`` (the 32-bit one goes
     to SysWOW64), so a 64-bit process must try ``ftd2xx.dll`` too: looking
     only for ``ftd2xx64.dll`` found nothing once the bundled copy was gone. A
-    32-bit process's System32 is SysWOW64, which holds the 32-bit one."""
+    32-bit process's System32 is SysWOW64, which holds the 32-bit one.
+
+    ``OVT_D2XX_DLL`` (an absolute path), when set, is tried first and
+    exclusively -- added 2026-11-29 to test the HEX-USB+CAN investigation's
+    own open candidate theory: this system's generic ``ftd2xx.dll`` in
+    System32 is FTDI Ltd.'s own build 2.04.18.1 (2009); Ross-Tech ships
+    VCDS with its own pinned, newer build (``RTUS64.dll``, 2.10.00.1, 2014)
+    specifically so it never depends on whatever driver a customer's PC
+    happens to have -- exporting the identical FT_* names, so no other
+    code in this module needs to change to test against it."""
+    override = os.environ.get("OVT_D2XX_DLL")
+    if override:
+        return [override]
     if sys.platform.startswith("win"):
         names = (["ftd2xx64.dll", "ftd2xx.dll"] if sys.maxsize > 2 ** 32
                  else ["ftd2xx.dll"])
@@ -222,6 +238,7 @@ def _register_nonstandard(lib):
             pass
 
 
+@one_at_a_time
 def list_d2xx_devices() -> List[Tuple[str, str]]:
     """(port name, label) for every device the D2XX driver enumerates."""
     lib = d2xx()
@@ -434,6 +451,30 @@ class D2xxPort:
                 self._h = ctypes.c_void_p()
 
 
+HEX_USB_PID = 0xFA24
+
+
+def is_hex_usb(name: str) -> bool:
+    """Whether this port is a Ross-Tech HEX-USB(+CAN), by any of its three
+    routes. In dumb mode it is a K-line cable, but not one that reaches High:
+    on the bench (nothing but the cable's own echo) 153600 baud came back clean
+    and 187500 and 244898 came back corrupted every time."""
+    n = (name or "").lower()
+    if not n:
+        return False
+    try:
+        if n.startswith(PYFTDI_PREFIX):
+            return n.startswith("ftdi://0x%04x:0x%04x:" % (FTDI_VID, HEX_USB_PID))
+        if is_ftdi_name(name):
+            return any(port.lower() == n and "ross-tech" in label.lower()
+                       for port, label in list_d2xx_devices())
+        from serial.tools import list_ports
+        return any(p.device == name and (p.vid, p.pid) == (FTDI_VID, HEX_USB_PID)
+                   for p in list_ports.comports())
+    except Exception:
+        return False
+
+
 # ================================================================= pyftdi
 _pyftdi_reason = ""                  # the two reasons below, joined
 _libusb_reason = ""                 # libusb-1.0 cannot be found / loaded
@@ -476,6 +517,7 @@ def _pyftdi():
     return Ftdi
 
 
+@one_at_a_time
 def list_pyftdi_devices() -> List[Tuple[str, str]]:
     Ftdi = _pyftdi()
     if Ftdi is None:
@@ -562,13 +604,30 @@ def open_pyftdi(url: str, baudrate: int = 10400, timeout: float = 8.0,
     # a baud change included -- which undoes the fixed 2 ms above: replies then
     # reach the host up to 12 ms late, and after a quiet spell a byte can sit
     # in the chip for 100-250 ms.  Re-apply the fixed setting after each one.
+    # A *timeout* change goes through the same method, and rewriting the chip's
+    # baud rate and line format while a frame is still going out corrupts the
+    # byte on the wire. KLine shortens its read timeout straight after every
+    # batched write (to collect the echo), so about one frame in six reached the
+    # ECU damaged and the read died with no answer. Touch the chip only when a
+    # line setting really changed.
     keep = port._reconfigure_port
+    applied = [_line_settings(port)]
 
     def _reconfigure_port(self):
+        if _line_settings(self) == applied[0]:
+            return
+        applied[0] = None                       # unknown if the next line raises
         keep()
         _fix_latency(self)
+        applied[0] = _line_settings(self)       # keep() stores the actual baud
     port._reconfigure_port = types.MethodType(_reconfigure_port, port)
     return port
+
+
+def _line_settings(port) -> tuple:
+    """What pyftdi's ``_reconfigure_port`` writes to the chip (not the timeouts)."""
+    return tuple(getattr(port, a, None) for a in
+                 ("_baudrate", "_bytesize", "_parity", "_stopbits", "_xonxoff", "_rtscts"))
 
 
 def _fix_latency(port):

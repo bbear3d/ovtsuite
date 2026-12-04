@@ -20,10 +20,10 @@ WHAT IS KNOWN (solid):
   (vectors/boot) is not in the container.
 
 WHAT IS NOT YET PINNED (must come from the real module or a capture):
-* **SecurityAccess seed->key**.  It could NOT be reverse engineered statically:
-  the SGO section payloads are AES-128-ECB with a fixed external key that is not
-  in the SGOs and not in the local ODIS install, so the cluster firmware can't be
-  disassembled from them (see project doc 4f0910930c-cluster-sgo-and-speedo.md).
+* **SecurityAccess seed->key**.  It could NOT be recovered statically: the SGO
+  section payloads are AES-128-ECB with a fixed external key that is not in
+  the SGOs and not otherwise available to this project, so the cluster
+  firmware content behind them is not accessible that way.
   ``unlock`` is therefore *pluggable*: pass ``key_fn(seed)->key`` (from a captured
   27 03 / 27 04 exchange or a known algorithm), or use ``--no-unlock`` to try a
   read without security access first.  The additive-family helper from the
@@ -59,8 +59,8 @@ from .crypto import sa2_execute       # VW SA2 seed/key bytecode VM (18/18-verif
 # ---------------------------------------------------------------- cluster facts
 # TP 2.0 logical address of the instrument cluster.  0x17 is the KW1281/KWP
 # address; over CAN TP 2.0 through the gateway the cluster answers the
-# channel-setup at dest 0x07 -- confirmed by a VCDS->cluster sniff
-# (Reference/Logs/VCDS-Cluster-TP2.0.log): `200#07C0...` -> reply on 0x207,
+# channel-setup at dest 0x07 -- confirmed by a sniff of a vendor tool talking
+# to the cluster (private reference data): `200#07C0...` -> reply on 0x207,
 # ECU TX 0x300 / tester TX 0x751.  The cluster is a UDS module there (1A 9B ->
 # 7F 1A 11 serviceNotSupported; 22 xxxx ReadDataByIdentifier works).
 DEST_CLUSTER = 0x07
@@ -209,7 +209,7 @@ class Cluster:
 
     def read_ecu_identification(self, did: int = 0xF187) -> bytes:
         """UDS ReadDataByIdentifier (0x22).  The C6 cluster is UDS -- KWP 0x1A 9B
-        returns 7F 1A 11; VCDS reads 0x22 DIDs (F187 spare-part number, F190 VIN,
+        returns 7F 1A 11; a widely-used vendor tool reads 0x22 DIDs (F187 spare-part number, F190 VIN,
         F19E, F191 HW).  Default 0xF187.  Returns [did_hi,did_lo, data...]."""
         return self.request(0x22, [(did >> 8) & 0xFF, did & 0xFF])
 
@@ -247,8 +247,8 @@ class Cluster:
         """ReadMemoryByAddress (0x23).  UDS form (default, since the cluster is
         UDS): ``23 <ALFID> <addr> <len>`` where ALFID = (len_bytes<<4)|addr_bytes.
         Set ``alfid=False`` for the bare KWP form ``23 <addr> <len>``.  Widths
-        parameterised.  NOTE: not yet confirmed on the cluster (VCDS didn't dump
-        memory) -- a wrong shape just NAKs, harmless on a read."""
+        parameterised.  NOTE: not yet confirmed on the cluster (no vendor-tool
+        memory dump seen) -- a wrong shape just NAKs, harmless on a read."""
         req = []
         if alfid:
             req.append(((len_bytes & 0xF) << 4) | (addr_bytes & 0xF))

@@ -271,8 +271,10 @@ use **Overwrite** or **Save mine as a copy**.
 - **Patches** made in a project tab can be kept in it (see
   [Patches](editor/patches.md#patches-kept-in-the-project)).
 - **Reads** from a control unit go into a project: with a project tab in
-  front you are asked **Add to <project>** or **New project**, and can
-  **Export to file...** instead of opening it (see
+  front you are asked **Add new binary to project** or **New project**, and can
+  **Export to file...** instead of opening it; when the project already holds
+  a binary of the same kind you can also add the read to it as a **new
+  version** or a **branch** (see
   [Reading](flashing/reading.md#where-the-read-goes)).
 - After a successful **write**, the version written is marked as last
   flashed: the Project panel puts a **⚡ bolt in front of it** (its tooltip says

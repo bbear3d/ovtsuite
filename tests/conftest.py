@@ -3,14 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Shared fixtures. Chiefly: where the ZF 6HP reference material lives.
-
-Seven test modules each worked this out for themselves, with slightly
-different spellings of the same path. One definition now, in
-``Reference/ZF6HP/`` beside the EDC15/EDC16 binaries, and still overridable
-with ``ZF6HP_REFERENCE``. The old location -- the VAG-6HP-Tuner tree next door
--- is used as a fallback so a checkout that predates the copy still runs.
-"""
+"""Shared fixtures."""
 
 import os
 
@@ -40,39 +33,6 @@ os.environ.setdefault("OVTSUITE_NO_UPDATE_CHECK", "1")
 if os.name == "nt" and os.environ.get("WINDIR"):
     os.environ.setdefault("QT_QPA_FONTDIR",
                           os.path.join(os.environ["WINDIR"], "Fonts"))
-
-def _zf_reference() -> str:
-    override = os.environ.get("ZF6HP_REFERENCE")
-    if override:
-        return os.path.abspath(override)
-    here = os.path.join(ROOT, "Reference", "ZF6HP")
-    if os.path.isdir(here):
-        return here
-    return os.path.abspath(
-        os.path.join(os.path.dirname(ROOT), "VAG-6HP-Tuner", "Reference"))
-
-
-#: The ZF 6HP binaries and definitions.
-ZF6HP_REFERENCE = _zf_reference()
-
-#: The EDC15/EDC16 binaries, which do live here.
-BINARIES = os.path.join(ROOT, "Reference", "Binaries")
-
-
-def zf6hp_path(name: str) -> str:
-    """Absolute path to a ZF reference file, skipping the test if absent."""
-    path = os.path.join(ZF6HP_REFERENCE, name)
-    if not os.path.exists(path):
-        pytest.skip("no ZF 6HP reference material (%s)" % ZF6HP_REFERENCE)
-    return path
-
-
-@pytest.fixture(scope="session")
-def zf6hp_reference():
-    if not os.path.isdir(ZF6HP_REFERENCE):
-        pytest.skip("no ZF 6HP reference material (%s)" % ZF6HP_REFERENCE)
-    return ZF6HP_REFERENCE
-
 
 # --- the app's settings, kept out of the real ones -------------------------
 #

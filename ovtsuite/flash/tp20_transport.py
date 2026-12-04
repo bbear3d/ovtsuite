@@ -10,7 +10,7 @@ diagnostics (:mod:`ovtsuite.flash.diag`) are written against a half-duplex
 K-line: they build fully-framed KWP2000 messages (``fmt [dest src] [len]
 service data cks``) and read the echo + the ECU's framed reply back as a byte
 stream.  On CAN the very same KWP services run inside VW's TP 2.0 transport
-(confirmed frame-for-frame against real Scanmatik captures in Reference/Logs).
+(confirmed frame-for-frame against real Scanmatik captures in private reference data).
 
 Rather than fork those validated state machines, this module gives them a
 :class:`CanKLine` that quacks exactly like :class:`ovtsuite.flash.transport.KLine`
@@ -204,6 +204,20 @@ class Tp20Params:
                                     # a send drops pacing back to the ECU's advertised T3
                                     # (measured after the write returns) for the rest of
                                     # this channel's life, reopens included, and logs it.
+    tester_keepalive_ms: float = 0.0  # >0: proactively send our own channel test
+                                    # (OP_CHANNEL_TEST) at roughly this interval,
+                                    # the way the real tool does -- found live,
+                                    # 2026-11-29, decoding a VCDS capture of this
+                                    # exact ECU/bench (pcap14.pcapng,
+                                    # tools/hexcan_decode_capture.py): VCDS sends
+                                    # its own 740#A3 every ~550-600ms, continuously,
+                                    # for the whole session, not only reacting to
+                                    # the ECU's. This module only ever answered an
+                                    # ECU-initiated A3 (_classify); it never sent
+                                    # one itself. 0 (off) keeps every existing
+                                    # caller's behaviour exactly as it was --
+                                    # untested outside EDC16/HEX-CAN, so no default
+                                    # here turns it on broadly.
 
     def a0(self) -> bytes:
         return bytes([OP_PARAM_REQ, self.block_size & 0xFF,
@@ -225,9 +239,12 @@ class Tp20Channel:
         self.poll_timeout_ms = poll_timeout_ms
         self.tx_seq = 0
         self.rx_seq = 0
+        self.rx_next = None                 # sequence number the next data frame must carry
+        self.rx_gaps = 0                    # frames missed and asked for again
         self.ecu_interframe_ms = 0.0
         self.ecu_block_size = 0x0F
         self._pending = []                  # CAN msgs read but not yet consumed
+        self._stashed = []                  # data frame(s) that doubled as an ack -- see _await_ack
         self.opened = False
         self._hw_filtered = False           # device-side id filter installed?
         self.is_stop = None                 # optional callable()->bool; abort waits when true
@@ -236,6 +253,8 @@ class Tp20Channel:
         self.backed_off = False
         self.flow_events = 0                # 9x / resend requests / ACK timeouts seen
         self.notes = []                     # log lines for a caller without a log (bridge)
+        self._last_tester_test = 0.0        # time.monotonic() of our own last proactive
+                                             # channel test -- see Tp20Params.tester_keepalive_ms
 
     # ---- low-level CAN ----
     def _tx(self, data: bytes, timeout_ms: int = 100):
@@ -309,6 +328,8 @@ class Tp20Channel:
         speed, not a free lunch. NOT yet bench-verified against Bear's
         hardware."""
         target = want_id if want_id is not None else self.rx_id
+        if want_id is None and self._stashed:
+            return self._stashed.pop(0)
         keep = self._keep_ids(target)
         deadline = time.monotonic() + timeout_ms / 1000.0
         polled = False
@@ -360,17 +381,27 @@ class Tp20Channel:
             except Exception:
                 pass
             # let the ECU fully tear the old channel down before the new setup --
-            # MPPS waits ~220ms here; sending the 0x200 setup too soon makes the
-            # ECU hand out a fresh tester id (0x741) and never answer our A0
-            # (Writeattempt.log: re-establish after the programming session hung
-            # because the setup raced the ECU's A8 ack).
-            time.sleep(0.25)
+            # another flasher waits ~220ms here; sending the 0x200 setup too
+            # soon makes the ECU hand out a fresh tester id (0x741) and never
+            # answer our A0 (private reference data: re-establish after the
+            # programming session hung because the setup raced the ECU's A8
+            # ack). Raised from 0.25s to 0.4s: a HEX-USB+CAN reopen-for-read
+            # (same A8-then-0x200 sequence, a different CAN interface than a
+            # J2534 one) sometimes got no 0x201 at all for the full 2s
+            # poll_timeout_ms, even though the identical sequence worked
+            # cleanly moments earlier -- consistent with the ECU not always
+            # being done tearing down the old channel yet at exactly 0.25s
+            # over this interface's own extra relay latency on top of the
+            # other flasher's original number.
+            time.sleep(0.4)
         self.opened = False
         self.tx_seq = 0
         self.rx_seq = 0
+        self.rx_next = None
         self.tx_id = None
         self.rx_id = self.listen_id
         self._pending = []
+        self._stashed = []
         try:                                                # drain stale CAN frames
             for _ in range(8):
                 if not self.can.read(32, 1):
@@ -384,7 +415,25 @@ class Tp20Channel:
         setup = bytes([self.dest, BROADCAST_SETUP, 0x00, 0x10,
                        self.listen_id & 0xFF, (self.listen_id >> 8) & 0xFF, 0x01])
         for attempt in range(3):
-            self._tx_setup(SETUP_ID, setup)
+            try:
+                self._tx_setup(SETUP_ID, setup)
+            except KLineError as ex:
+                # The cable refused the very first send (HEX-USB+CAN: nine NOT_READY
+                # rejections in a row right after a reopen, seen on Linux with a
+                # previous job's bus traffic still queued). Nothing reached the bus,
+                # so wait, read off whatever is pending (which resyncs the cable's
+                # send counter) and try again instead of failing the job at 0%.
+                if attempt == 2 or "stop requested" in str(ex):
+                    raise
+                self._log("TP2.0: setup send failed (%s); retrying" % ex)
+                time.sleep(0.3)
+                try:
+                    for _ in range(8):
+                        if not self.can.read(32, 20):
+                            break
+                except Exception:
+                    pass
+                continue
             resp = self._next_frame(self.poll_timeout_ms, want_id=SETUP_ID + self.dest)
             if resp is not None and len(resp) >= 7:
                 if (resp[1] & 0xF0) != SETUP_OK:
@@ -396,24 +445,78 @@ class Tp20Channel:
                     self._install_rx_filter()               # ECU sends on a different id: admit it too
                 self._negotiate()
                 self.opened = True
+                self._last_tester_test = time.monotonic()
                 return
             time.sleep(0.05)
         raise KLineTimeout("TP2.0 channel setup: no response from ECU 0x%02X" % self.dest)
 
     def _negotiate(self):
-        self._tx(self.params.a0())
-        for _ in range(6):                                  # skip keep-alives until A1
-            resp = self._next_frame(self.poll_timeout_ms)
-            if resp is None:
-                break
-            if resp[0] == OP_PARAM_RESP:
-                self.ecu_block_size = resp[1]
-                self.ecu_interframe_ms = _timing_ms(resp[4])
-                self._log("TP2.0 params: ECU BS %d, interframe %.1f ms" %
-                          (self.ecu_block_size, self.ecu_interframe_ms))
-                return
-            if self._classify(resp) == "disc":
-                raise KLineError("TP2.0: ECU disconnected during params")
+        # A0 itself was never retried -- open()'s own channel-setup step
+        # (just above this one) resends its request up to 3 times if the
+        # ECU doesn't answer, but this method sent A0 exactly once and, if
+        # that single poll_timeout_ms window passed with nothing at all
+        # (not even a keep-alive), gave up outright. A short settle delay
+        # here, before the very first A0, is the fix for that.
+        #
+        # Tried removing it, 2026-11-29 (re-reading a VCDS capture while
+        # chasing a different question -- Tp20Params.tester_keepalive_ms
+        # -- found its own lead-in sits before its channel setup, not
+        # before its A0, so this delay looked misplaced on paper). Live
+        # testing immediately after said otherwise: 5 straight runs with
+        # it removed, every single one failed on the very first exchange
+        # after connecting (three different failure shapes -- an instant
+        # disconnect, the cable's own pure-silence stall, and the ECU
+        # acking a request then only sending its own A3 keep-alives,
+        # never the real reply, until the overall receive timeout), where
+        # the same keep-alive-enabled test had just gone 4-for-5 on a
+        # clean full run moments earlier *with* this delay in place. Put
+        # back on that live evidence, not the paper read of the capture --
+        # whatever this delay is actually doing, removing it made the
+        # first real exchange after connecting measurably worse, and the
+        # live result outranks the static one here.
+        time.sleep(0.3)
+
+        # A bare retry of A0, if the first one still isn't answered,
+        # turned out to be the wrong shape live: on one retry the ECU
+        # answered the *repeated* A0 with an explicit A8 disconnect
+        # instead of staying silent -- i.e. after the first,
+        # apparently-unanswered A0 the ECU had already moved past the
+        # params stage on its own (silently, from this side), so a second
+        # bare A0 looked like a protocol violation, not a retry. Sending
+        # OP_DISCONNECT before each retry's A0 tells the ECU explicitly to
+        # drop whatever channel state it has and recognises the next A0 as
+        # the start of a fresh negotiation, the same way `_reset()` already
+        # does for a full channel re-setup -- rather than assuming the
+        # previous attempt simply vanished.
+        last_exc = None
+        for attempt in range(3):
+            if attempt:
+                try:
+                    self._tx(bytes([OP_DISCONNECT]))
+                except KLineError:
+                    pass
+                time.sleep(0.5)
+            try:
+                self._tx(self.params.a0())
+            except KLineError as e:
+                last_exc = e
+                continue
+            for _ in range(6):                              # skip keep-alives until A1
+                resp = self._next_frame(self.poll_timeout_ms)
+                if resp is None:
+                    break
+                if resp[0] == OP_PARAM_RESP:
+                    self.ecu_block_size = resp[1]
+                    self.ecu_interframe_ms = _timing_ms(resp[4])
+                    self._log("TP2.0 params: ECU BS %d, interframe %.1f ms" %
+                              (self.ecu_block_size, self.ecu_interframe_ms))
+                    return
+                if self._classify(resp) == "disc":
+                    last_exc = KLineError("TP2.0: ECU disconnected during params")
+                    break
+        if last_exc is not None:
+            raise KLineTimeout("TP2.0 parameter response missing (last send also "
+                                "failed: %s)" % last_exc)
         raise KLineTimeout("TP2.0 parameter response missing")
 
     def _a1(self) -> bytes:
@@ -422,8 +525,24 @@ class Tp20Channel:
 
     def keepalive(self):
         # the tester keeps the channel alive by answering the ECU's channel
-        # tests (see _classify); it does not itself initiate one on this ECU
+        # tests (see _classify); it does not itself initiate one here --
+        # see _maybe_send_tester_keepalive for the opt-in that does
         self._next_frame(self.poll_timeout_ms)
+
+    def _maybe_send_tester_keepalive(self):
+        """Proactively send our own channel test (A3) if
+        ``Tp20Params.tester_keepalive_ms`` is set and that long has passed
+        since the last one -- see that field's own comment. Called from
+        :meth:`send`, once per KWP request, which is frequent enough to
+        notice the interval is due without a background thread."""
+        ms = self.params.tester_keepalive_ms
+        if ms <= 0 or not self.opened:
+            return
+        now = time.monotonic()
+        if now - self._last_tester_test < ms / 1000.0:
+            return
+        self._last_tester_test = now
+        self._tx_fire_and_forget(bytes([OP_CHANNEL_TEST]))
 
     def _classify(self, frame: bytes) -> str:
         """Categorise an inbound frame, answering channel-tests.
@@ -438,11 +557,19 @@ class Tp20Channel:
         if op == 0xA:                               # connection-management frame
             b = frame[0]
             if b == OP_CHANNEL_TEST:                # A3 keep-alive -> answer A1 (NOT A4!)
-                self._tx(self._a1())
+                self._tx_fire_and_forget(self._a1())
             elif b == OP_DISCONNECT:                # A8
                 return "disc"
             return "skip"                           # A0/A1/A4: ignore
         return "skip"
+
+    def _tx_fire_and_forget(self, data: bytes):
+        """Send a one-way frame that never gets (or needs) an ECU reply --
+        the A1 channel-test response, and (opt-in) our own proactive A3.
+        (It used to save and restore `HexCanChannel`'s re-send state around
+        the send; that channel no longer re-sends anything, so this is a
+        plain send, kept as the one named place for one-way frames.)"""
+        self._tx(data)
 
     # ---- message send ----
     def send(self, payload: bytes):
@@ -458,6 +585,7 @@ class Tp20Channel:
         that sequence onward. Retransmitting only the boundary frame deadlocks
         (climatronic-canlog-20260921-161506: seq3 dropped, seq4 resent 300x while
         the ECU asked for seq3 the whole time -> security access never unlocked)."""
+        self._maybe_send_tester_keepalive()
         if self.params.inter_send_ms:
             _precise_wait(self.params.inter_send_ms / 1000.0)   # inter-chunk breather
         payload = bytes(payload)
@@ -571,9 +699,98 @@ class Tp20Channel:
                 next_retx = min(next_retx,
                                 time.monotonic() + NOTREADY_RETX_MS / 1000.0)
                 continue
-            if self._classify(resp) == "disc":
+            kind = self._classify(resp)
+            if kind == "disc":
                 raise KLineError("TP2.0: ECU disconnected")
-            # data or skip (keep-alive answered inside _classify): keep waiting
+            if kind == "data":
+                # Confirmed live, 2026-11-28, against a real EDC16 CAN gateway:
+                # for a short request it answers directly with the KWP reply
+                # (a data frame) and never sends a separate OP_ACK_READY first
+                # -- the data frame IS the implicit accept. Treating this as
+                # "still waiting" (the previous behavior) both discarded the
+                # reply and kept nudging the original request, which this ECU
+                # -- having already answered it once -- took as a stale
+                # duplicate and disconnected over (300#A8, right after the
+                # second resend, every time). Stash it for recv() to pick up
+                # (it would otherwise be lost: _next_frame already popped it
+                # out of _pending) and stop waiting/resending.
+                self._stashed.append(resp)
+                return
+            # skip (keep-alive answered inside _classify): keep waiting
+
+    def _tx_ack(self, data: bytes):
+        """Send a TP 2.0 ack frame, retrying on a cable-level send failure.
+
+        Found live, 2026-11-29, with a byte-level trace
+        (`tools/hexcan_measuring_blocks_test.py`): right after a burst of
+        several data frames arrives in quick succession (the cable's own
+        USB relay busy flushing them), the very next `write_can()` --
+        sending *our* ack for that burst -- can fail to get the cable's own
+        device-level ack within its normal ~0.3s patience, even though the
+        ECU itself is still completely healthy and keeps re-transmitting
+        the unacked frame the whole time (confirmed: the identical data
+        frame reappeared on CAN_RX twice during one such failure, each
+        ~150ms apart). The old code let that `HexCanError` propagate
+        straight out of `recv()`, killing the whole session over what is
+        just the cable needing a moment to catch up after a burst -- not a
+        protocol violation, and not anything wrong with the ECU. Retrying
+        is always safe here: re-sending the identical ack is exactly what
+        the ECU is already waiting for.
+
+        Live-tested, 2026-11-29: the ECU's own patience for this specific
+        unacked frame is short -- confirmed disconnecting (`300#A8`) after
+        only two resends, roughly 600-700ms. The first cut of this retry
+        (4 attempts, each `write_can()`'s own ~0.3s patience, 0.1s between)
+        cost up to ~1.2s to exhaust -- longer than the ECU waits, so by the
+        time a later attempt might have landed, the ECU had often already
+        given up. `HexCanChannel.reply_timeout` is temporarily lowered for
+        just this call (restored after) so each attempt is quick, trading
+        patience-per-attempt for more attempts inside the window that
+        actually matters: the ECU's, not ours."""
+        can = self.can
+        saved_timeout = getattr(can, "reply_timeout", 0.3)
+        # 4 x 0.15 s (was 10 x 0.05 s): still inside the ECU's ~600-700 ms,
+        # and long enough for the cable's own reply to an ACK to arrive.
+        # Found live on HEX-USB+CAN, 2026-11-29, once its reply waits were no
+        # longer stretched to the 15.6 ms timer tick: a 50 ms window timed out
+        # on a slow reply, the ACK was sent again, and the late reply was then
+        # taken as the second send's.
+        can.reply_timeout = 0.15
+        last_exc = None
+        try:
+            for attempt in range(4):
+                if attempt:
+                    time.sleep(0.02)
+                try:
+                    self._tx(data, timeout_ms=10)
+                    return
+                except KLineError as e:
+                    last_exc = e
+                # Found live, 2026-11-29, with a USB-wire-level capture: once
+                # the ECU disconnects (seen here, via the cable's own
+                # CMD_CAN_RX queue -- the USB bus itself was healthy and
+                # responsive throughout, polled every ~2ms with a clean
+                # reply every time, just carrying no new data -- the
+                # cable's firmware simply had nothing to answer with for
+                # the rest of this call's whole budget), every further
+                # resend of this ack is pointless: nothing is listening for
+                # it any more. The old code kept hammering anyway -- 11 more
+                # sends after the ECU's own A8 in one capture, each
+                # competing for whatever attention the cable's struggling
+                # firmware had left. Stop as soon as a disconnect for this
+                # channel shows up in the queue, rather than exhausting
+                # every attempt regardless. ``_rx_queue`` is HexCanChannel-
+                # specific (this cable's own queued-but-not-yet-delivered
+                # CMD_CAN_RX messages) -- Tp20Channel also runs over plain
+                # J2534/OpenPort channels and test doubles that don't keep
+                # one, so its absence just skips this early-exit, not an
+                # AttributeError.
+                for msg in getattr(can, "_rx_queue", ()):
+                    if msg.can_id == self.rx_id and msg.payload == bytes([OP_DISCONNECT]):
+                        raise KLineError("TP2.0: ECU disconnected")
+        finally:
+            can.reply_timeout = saved_timeout
+        raise last_exc
 
     # ---- message receive ----
     def recv(self, timeout_ms=None) -> bytes:
@@ -601,15 +818,47 @@ class Tp20Channel:
                 continue                             # params / keep-alive / stray ack
             deadline = time.monotonic() + timeout_ms / 1000.0   # progress -> extend
             op = frame[0] >> 4
-            acc += frame[1:]
             ack_expected = op in (OP_DATA_ACK, OP_DATA_ACK_LAST)
+            seq = frame[0] & 0x0F
+            if self.rx_next is not None and seq != self.rx_next:
+                if seq == (self.rx_next - 1) & 0x0F:
+                    # The cable's own relay re-delivering a frame we already
+                    # consumed -- found live, 2026-11-29: this cable's RX
+                    # relay occasionally echoes a stale, previously-seen
+                    # frame (confirmed byte-for-byte identical to one
+                    # already processed, from an *unrelated*, already
+                    # finished exchange) well after the real traffic moved
+                    # on. The old code treated this exactly like a missing
+                    # frame and proactively sent another ack asking for the
+                    # sequence we're already waiting for -- a real send we
+                    # didn't need, competing with whatever the cable was
+                    # already struggling with and, live, implicated in the
+                    # cable then refusing to ack several sends in a row.
+                    # This is the one sequence we know for certain is stale
+                    # (the one immediately behind rx_next, i.e. the frame
+                    # we just finished with) -- drop it silently, no ack.
+                    self._log("TP2.0: frame %X arrived again (already have it) -- "
+                              "stale relay echo, dropped" % seq)
+                    continue
+                # A frame went missing between the ECU and us (a CAN interface that
+                # fell behind drops frames). Taking this one would splice the message
+                # together short, so drop it and, when the ECU asks for an ACK, ack
+                # the sequence we are waiting for: the ECU sends again from there.
+                self.rx_gaps += 1
+                self._log("TP2.0: frame %X arrived, %X expected -- asking for a resend"
+                          % (seq, self.rx_next))
+                if ack_expected:
+                    self._tx_ack(bytes([(OP_ACK_READY << 4) | self.rx_next]))
+                continue
+            self.rx_next = (seq + 1) & 0x0F
+            acc += frame[1:]
             last = op in (OP_DATA_ACK_LAST, OP_DATA_NOACK_LAST)
             if expected is None and len(acc) >= 2:
                 expected = int.from_bytes(acc[:2], "big")
             # ACK only when the ECU asks (op 0/1); it drives the block window
             if ack_expected:
                 self.rx_seq = (frame[0] & 0x0F) + 1
-                self._tx(bytes([(OP_ACK_READY << 4) | (self.rx_seq & 0x0F)]))
+                self._tx_ack(bytes([(OP_ACK_READY << 4) | (self.rx_seq & 0x0F)]))
             if last:
                 break
         payload = bytes(acc[2:])
@@ -704,10 +953,10 @@ class CanKLine:
     def reset_channel(self):
         """Tear down and re-establish the TP 2.0 channel WITHOUT re-entering the
         KWP session.  Entering the EDC16 programming session (10 85) resets the
-        ECU's transport: MPPS sends A8, re-runs the 0x200 channel setup + A0/A1
-        params, then re-authenticates, before any programming command -- on the
-        stale channel the ECU A8-disconnects the first request
-        (EDC16MPPSWrite.log)."""
+        ECU's transport: another flasher sends A8, re-runs the 0x200 channel
+        setup + A0/A1 params, then re-authenticates, before any programming
+        command -- on the stale channel the ECU A8-disconnects the first
+        request (private reference data)."""
         self._tx.clear()
         self._rx.clear()
         reopen = getattr(self.tp, "reopen", None)

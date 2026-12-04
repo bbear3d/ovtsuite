@@ -49,6 +49,7 @@ def _own_config(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "root", lambda: str(tmp_path / "garage"))
     monkeypatch.setattr(L, "interfaces", lambda: [L.Interface(data="mock", label="Mock device", kind="j2534")])
     monkeypatch.setattr(LN, "record_kline_baud", lambda addr, baud, generation="", name="": ("", True))
+    monkeypatch.setattr(LN, "record_kline_link", lambda *a, **k: ("", False))
     # the message boxes the window may raise must never block a test
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: None))
 

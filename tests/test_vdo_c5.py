@@ -7,11 +7,14 @@
 unlock inside a re-opened session, and the Audi C5 path (ident detection,
 login, D1 exchange, read, write, reset) against a small mock C5 cluster.
 No hardware."""
+import re
+
 import pytest
 
 from ovtsuite.flash import kwp
 from ovtsuite.flash import vdo_cluster as vc
 from ovtsuite.flash.transport import KLineError, KLineTimeout, LinkStopped
+from ovtsuite.platforms.vdo import AUDI_CLUSTER_NAME
 from tests.test_vdo import synthetic
 from tests.test_vdo_typecheck import FakeKw, c5_image
 
@@ -408,7 +411,7 @@ def test_write_cluster_c5_without_verify_still_resets(monkeypatch):
 def test_mk4_file_on_a_c5_cluster_is_refused_without_override(monkeypatch):
     link = MockC5Link()
     _connected_c5(monkeypatch, link)
-    with pytest.raises(vc.ClusterTypeMismatch, match="C5"):
+    with pytest.raises(vc.ClusterTypeMismatch, match=re.escape(AUDI_CLUSTER_NAME)):
         vc.write_cluster(link, synthetic("VWK501"))
     assert not [f for f in link.frames if f[0] == vc.C5_WRITE] and link.resets == 0
 
@@ -420,6 +423,6 @@ def test_mk4_file_on_a_c5_cluster_cancel_and_override(monkeypatch):
     seen = []
     rep = vc.write_cluster(link, img, confirm_mismatch=lambda *a: seen.append(a) or False)
     assert rep.cancelled and not [f for f in link.frames if f[0] == vc.C5_WRITE]
-    assert "Mk4" in seen[0][0] and "C5" in seen[0][1] and seen[0][2] == "4B0920900J"
+    assert "Mk4" in seen[0][0] and AUDI_CLUSTER_NAME in seen[0][1] and seen[0][2] == "4B0920900J"
     rep = vc.write_cluster(link, img, confirm_mismatch=lambda *a: True)
     assert not rep.cancelled and bytes(link.eeprom) == img

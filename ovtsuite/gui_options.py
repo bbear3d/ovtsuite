@@ -351,6 +351,9 @@ class OptionsDialog(QtWidgets.QDialog):
         if o.kind == "bool":
             box = QtWidgets.QCheckBox(o.label)
             box.setChecked(bool(val))
+            if o.warning:
+                # asked when the user ticks it, not when a value is loaded
+                box.clicked.connect(lambda on, b=box, o=o: self._confirm_risky(b, o, on))
             widget, label = box, ""
         elif o.kind == "int":
             box = QtWidgets.QSpinBox()
@@ -390,6 +393,15 @@ class OptionsDialog(QtWidgets.QDialog):
         if help_text:
             widget.setToolTip(help_text.strip())
             form.addRow("", _note(help_text.strip()))
+
+    def _confirm_risky(self, box, o, on: bool) -> None:
+        """Ticking an option that carries a risk asks first (default No)."""
+        if not on:
+            return
+        SB = QtWidgets.QMessageBox.StandardButton
+        if QtWidgets.QMessageBox.warning(
+                self, o.label, o.warning, SB.Yes | SB.No, SB.No) != SB.Yes:
+            box.setChecked(False)
 
     def _value(self, key):
         w = self.widgets[key]

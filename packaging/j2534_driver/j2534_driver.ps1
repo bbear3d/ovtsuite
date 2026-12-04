@@ -52,7 +52,9 @@
     SCANMATIK|1      a Scanmatik J2534 registration exists (their driver is installed)
     REPLACED|<id>|<service>|<inf>   status: this device was overridden from that driver
     J2534UNREG|<kind>|<n>           install -Replace: the maker's J2534 entry was set aside
-    J2534REG|<kind>|<n>             remove: ... and put back
+                                    (OpenPort only; Scanmatik's SM2 entry always stays)
+    J2534REG|<kind>|<n>             remove: ... and put back (also any run as administrator,
+                                    for an SM2 entry that an earlier version set aside)
     OWNUNREG|<kind>|<n>             remove: our own J2534 entry for that cable was removed
     WARN|<kind>|<why>               the J2534 entry could not be set aside / put back
     BOUND|<id>  FAILED|<id>|<why>   install results
@@ -79,10 +81,11 @@ $script:Results = @()
 
 # The USB devices OVT-Suite drives directly through libusb. Kind 'serial' devices are given
 # Windows' generic serial driver when nothing else claims them (and are put back in that class
-# if a binding fails); Tactrix's own driver only matters for the OpenPort.
+# if a binding fails); Tactrix's own driver only matters for the OpenPort. SetAside: the
+# maker's J2534 entry is taken out while the cable is overridden (see below).
 $Devices = @(
-    [pscustomobject]@{ Kind = 'openport'; Name = 'OpenPort 2.0';  VidPid = 'VID_0403&PID_CC4D'; Serial = $true;  Tactrix = $true  },
-    [pscustomobject]@{ Kind = 'sm2';      Name = 'Scanmatik SM2'; VidPid = 'VID_20A2&PID_0001'; Serial = $false; Tactrix = $false }
+    [pscustomobject]@{ Kind = 'openport'; Name = 'OpenPort 2.0';  VidPid = 'VID_0403&PID_CC4D'; Serial = $true;  Tactrix = $true;  SetAside = $true  },
+    [pscustomobject]@{ Kind = 'sm2';      Name = 'Scanmatik SM2'; VidPid = 'VID_20A2&PID_0001'; Serial = $false; Tactrix = $false; SetAside = $false }
 )
 $ClassRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class'
 # What each overridden device was on, so a restore can be checked (one value per instance id,
@@ -134,7 +137,7 @@ function Get-DeviceList {
             $cls = ''
             if ($p.PSObject.Properties['ClassGUID'] -and $p.ClassGUID) { $cls = "$($p.ClassGUID)" }
             $list += [pscustomobject]@{ Id = $id; Kind = $dev.Kind; Name = $dev.Name; Serial = $dev.Serial;
-                                        Tactrix = $dev.Tactrix; Present = [bool]$present[$id.ToUpper()];
+                                        Tactrix = $dev.Tactrix; SetAside = $dev.SetAside; Present = [bool]$present[$id.ToUpper()];
                                         State = $state; Service = $svc; Inf = $inf; Class = $cls }
         }
     }
@@ -183,10 +186,14 @@ function Clear-Replaced([string]$id) {
 
 # ---- the maker's J2534 registrations --------------------------------------------
 # A cable that is on this driver is no longer on its maker's, so the maker's J2534 entry (the
-# one other programs list: Tactrix's OpenPort 2.0, Scanmatik's SM2) would show a device that
-# cannot be opened. An override sets that entry aside -- copied to our own key, then removed from
-# PassThruSupport -- and a restore puts it back exactly as it was. Both registry views are
-# handled explicitly (a 32-bit PowerShell would otherwise only see its own).
+# one other programs list) would show a device that cannot be opened. For the OpenPort an
+# override sets that entry aside -- copied to our own key, then removed from PassThruSupport --
+# and a restore puts it back exactly as it was. Both registry views are handled explicitly (a
+# 32-bit PowerShell would otherwise only see its own).
+#
+# Scanmatik's SM2 entry is never set aside. The SM2 has no USB serial number, so Windows binds
+# a driver per USB port, while the J2534 entry is machine-wide: moved to another port the SM2
+# is back on Scanmatik's driver without this script running, and the entry would stay gone.
 $SavedRoot = 'SOFTWARE\OVT-Suite\J2534Driver\Saved'
 $PassThru = 'SOFTWARE\PassThruSupport.04.04'
 
@@ -299,6 +306,12 @@ function Restore-MakerRegistration([string]$kind) {
         $store.DeleteSubKeyTree("$SavedRoot\$kind", $false)
     } finally { $store.Close() }
     if ($n) { Emit "J2534REG|$kind|$n" }
+}
+# Put back an entry that an earlier version set aside for a kind that no longer is.
+function Repair-MakerRegistration {
+    foreach ($dev in @($Devices | Where-Object { -not $_.SetAside })) {
+        try { Restore-MakerRegistration $dev.Kind } catch { Emit "WARN|$($dev.Kind)|J2534 entry not put back: $($_.Exception.Message)" }
+    }
 }
 
 # ---- the binding (SetupAPI: what Device Manager's "Let me pick" does) ---------
@@ -485,7 +498,7 @@ function Invoke-Install([bool]$Takeover) {
             if ($r -eq 'ok') {
                 Emit "BOUND|$($d.Id)"
                 # an overridden maker's driver: its J2534 entry would list a device it cannot open
-                if ($d.State -eq 'other' -and -not $unregistered.ContainsKey($d.Kind)) {
+                if ($d.State -eq 'other' -and $d.SetAside -and -not $unregistered.ContainsKey($d.Kind)) {
                     $unregistered[$d.Kind] = $true
                     try { Save-MakerRegistration $d.Kind } catch { Emit "WARN|$($d.Kind)|J2534 entry not set aside: $($_.Exception.Message)" }
                 }
@@ -787,9 +800,12 @@ if ($Action -eq 'manage') {
         try { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $argl -Verb RunAs -WindowStyle Hidden } catch { }
         exit 0
     }
+    Repair-MakerRegistration
     Show-Window
     exit 0
 }
+
+if (Test-Admin) { Repair-MakerRegistration }
 
 $code = if ($Action -eq 'install') { Invoke-Install $Replace.IsPresent } else { Invoke-Remove }
 exit $code

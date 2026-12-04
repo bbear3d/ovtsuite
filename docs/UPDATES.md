@@ -92,7 +92,7 @@ the zip is the one `manifest_sha256` names and lists `to_manifest`.
 
 A delta is made against the previous release's manifest -- only the manifest:
 the payload comes from the new build. A signed build keeps its manifest in
-`Reference\AppReleases\<version>\` (beside `Reference\ModuleReleases`; the
+`private reference data<version>\` (beside private reference data; the
 folder is not in git, back it up with the signing key) -- the version's last
 build -- and in `<version>\builds\<UTC time>\`, every build.
 

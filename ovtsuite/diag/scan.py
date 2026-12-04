@@ -16,8 +16,10 @@ id. Without a gateway list the table's rows with a TP 2.0 address are
 scanned, still in parallel.
 
 On K-line there is one wire and one session at a time, so the scan is
-sequential over every row (the address convention gives each a 5-baud
-address).
+sequential over the rows (the address convention gives each a 5-baud
+address). Each absent module costs seconds of 5-baud init, so by default only
+the rows marked ``kline.scan: common`` (and rows that say nothing) are visited;
+``kline_scope="known"`` visits the whole table.
 
 A module that does not answer is recorded as not reached with the reason,
 so the report can say "not reached" rather than drop it. A scan the user
@@ -45,12 +47,62 @@ DEFAULT_WORKERS = 4
 SCAN_SETUP_TIMEOUT_MS = 500
 
 
-def scannable(modules: Iterable[dict], transport: str) -> List[dict]:
+#: What one K-line address that does not answer costs a scan: 0.3 s of line
+#: idle, 2.0 s to send the address byte at 5 baud, and the 2 s the wake-up waits
+#: for the module's sync byte (an estimate from those timeouts, not a
+#: measurement). A module that answers costs more (its identification and fault
+#: read), which the estimate leaves out.
+KLINE_ABSENT_S = 4.5
+
+
+def full_range_rows(table: Iterable[dict]) -> List[dict]:
+    """A row for every 5-baud address 0x00-0x7F: the table's own where it has one,
+    else a bare ``Module XX`` (a deep scan: the modules the table does not know)."""
+    by_addr = {str(m.get("addr", "")).upper(): m for m in table}
+    out = []
+    for n in range(0x80):
+        a = "%02X" % n
+        if a in by_addr:
+            out.append(by_addr[a])
+        else:
+            out.append({"addr": a, "name": "Module %s" % a, "kline": {"address": n, "init": "slow"}})
+    return out
+
+
+def estimate_kline_seconds(rows: int) -> float:
+    """About how long a K-line scan of ``rows`` addresses takes when none answers."""
+    return rows * KLINE_ABSENT_S
+
+
+def estimate_text(seconds: float) -> str:
+    """``about 5 min`` / ``about 1 min 30 s`` / ``about 40 s`` for a scan estimate."""
+    s = int(round(seconds))
+    if s < 60:
+        return "about %d s" % (max(5, int(round(s / 5.0)) * 5))
+    m, r = divmod(s, 60)
+    r = int(round(r / 15.0)) * 15
+    if r >= 60:
+        m, r = m + 1, 0
+    return "about %d min%s" % (m, (" %d s" % r) if r else "")
+
+
+#: K-line scan scopes: the rows a default scan visits (``kline.scan: common``,
+#: and every row that does not say), or every row of the table (``known``)
+KLINE_SCOPES = ("common", "known")
+
+
+def scannable(modules: Iterable[dict], transport: str, scope: str = "common") -> List[dict]:
+    """The rows to visit. On CAN: those with a TP 2.0 address. On K-line each
+    module costs seconds of 5-baud init, so a row marked ``kline.scan: known`` is
+    left out unless ``scope`` is ``"known"`` (a row that says nothing counts as
+    ``common``, as every row did before the table grew)."""
     out = []
     for m in modules:
         if transport == "can":
             if (m.get("tp20") or {}).get("dest") is None:
                 continue
+        elif scope != "known" and (m.get("kline") or {}).get("scan") == "known":
+            continue
         out.append(m)
     return out
 
@@ -92,13 +144,15 @@ def scan_vehicle(iface: Interface, transport: str, vehicle: Vehicle, resolver: R
                  modules: Optional[Iterable[dict]] = None, log: Optional[Log] = None,
                  progress: Optional[Progress] = None, is_stop: Optional[Callable[[], bool]] = None,
                  can_rate: int = 500000, read_faults: bool = True, workers: int = DEFAULT_WORKERS,
-                 use_gateway: bool = True, bus: Optional[Bus] = None) -> ScanResult:
+                 use_gateway: bool = True, bus: Optional[Bus] = None,
+                 kline_scope: str = "common") -> ScanResult:
     """``bus``: an open :class:`Bus` to use instead of opening ``iface``
-    (tests, or a window that already holds the connection); it is not closed."""
+    (tests, or a window that already holds the connection); it is not closed.
+    ``kline_scope``: ``"common"`` (default) or ``"known"`` -- see :func:`scannable`."""
     log = log or (lambda s: None)
     progress = progress or (lambda m, d, t: None)
     table = list(modules if modules is not None else resolver.addressing(vehicle.generation or None))
-    rows = scannable(table, transport)
+    rows = scannable(table, transport, kline_scope)
     result = ScanResult(vehicle_id=vehicle.id, interface=iface.label, transport=transport,
                         generation=vehicle.generation)
     t0 = time.time()

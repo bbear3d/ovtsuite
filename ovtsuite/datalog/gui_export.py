@@ -138,7 +138,7 @@ def export_log_as(parent, log: "_lf.DataLog", base: str, raw: Optional[bytes] = 
     _remember(_KEY_FORMAT, key)
     _remember(_KEY_GROUPS, opt.groups)
     try:
-        if key == "ovt" and raw is not None and log.layout == "kwhack":
+        if key == "ovt" and raw is not None and log.layout == "native":
             with open(path, "wb") as fh:
                 fh.write(raw)
             written = [path]

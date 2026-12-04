@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The VDO cluster's two speeds: Low is the KWHack dialog (every block ACKed,
+"""The VDO cluster's two speeds: Low is the full dialog (every block ACKed,
 the software version read four ways, a ReadIdent before the unlock), High lets
 the next command be the ACK, reads the version once and skips the ReadIdent.
 Write verification is optional."""
@@ -99,7 +99,7 @@ def test_high_speed_write_still_notices_a_refused_block():
                          fast=True, verify=False)
 
 
-def test_the_default_is_still_the_kwhack_dialog_with_verify():
+def test_the_default_is_still_the_full_dialog_with_verify():
     img, sim = _sim()
     new = _edited(img, 0x150, (3700).to_bytes(2, "little"))
     rep = vc.write_cluster(sim, new)

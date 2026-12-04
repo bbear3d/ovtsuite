@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 # -- provenance of a target value -----------------------------------------
-CODE = "code"        # confirmed in the disassembly
+CODE = "code"        # confirmed against the ECU's own firmware code
 A2L = "a2l"          # the meaning is stated in the A2L / DAMOS text
 STOCK = "stock"      # consistent across stock files of each state
 DERIVED = "derived"  # computed from this file's own calibration

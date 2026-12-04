@@ -33,9 +33,9 @@
 #                   certificate) instead of ad hoc. Notarization is not done here.
 #   --no-dmg        leave out the .dmg (dist/mac/OVT-Suite.app is still made)
 #   --skip-build    package the existing PyInstaller output (build/mac/app) again
-#   --regen-data    regenerate the definition files and search index from Reference/
+#   --regen-data    regenerate the definition files and search index from private reference data
 #                   first. By default the checked-in ovtsuite/data is packaged as it is,
-#                   exactly as the Windows and Linux builds ship it, so no Reference/
+#                   exactly as the Windows and Linux builds ship it, so no private reference data
 #                   folder is needed.
 #   --test          run the targeted tests that cover this path first (never the full suite)
 #   --python PATH   interpreter for the build venv (needs 3.10+). Default: the python.org

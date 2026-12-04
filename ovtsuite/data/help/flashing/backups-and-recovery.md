@@ -28,9 +28,9 @@ EEPROM). The Climatronic cannot be read over OBD; for it, the factory
 ## The flasher does not back up for you
 
 No unit is read and saved automatically before a write. The VDO cluster's
-**Write flash**, for example, writes the whole EEPROM straight away, without
-reading the cluster first. The backup you read and saved yourself is the only
-copy of what the unit held.
+**Write EEPROM**, for example, writes the whole EEPROM without saving what the
+cluster held. The backup you read and saved yourself is the only copy of what
+the unit held.
 
 ## If a write is interrupted
 
@@ -81,8 +81,9 @@ from: it is your way back to stock.
 
 ### VDO cluster
 
-Write again: every write sends the whole EEPROM and reads every block back
-to verify it, so a repeated write finishes the job. To put the cluster back
+Write again: every write sends the whole EEPROM, so a repeated write finishes
+the job (turn **Verify the cluster write by reading it back** on in
+**Advanced** to have it checked). To put the cluster back
 the way it was, write the file you read from it before you started. The
 flasher keeps no copy of its own, so without that read there is nothing to
 go back to.

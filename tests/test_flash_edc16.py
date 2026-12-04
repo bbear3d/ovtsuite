@@ -554,8 +554,8 @@ def test_write_skips_unchanged_block():
 class _ZeroSigEcu(MockEcu):
     """An ECU whose 1A 9C carries no erase signature (zeros at data[6:12]) and
     whose 31 C4 erase wants the six bytes of its 1A 9B identification -- the
-    038906016K of Reference/Logs/SpecialEraseRejected.txt and the MPPS write
-    of the same car (MPPSspecialerasefailuresuccess.log)."""
+    038906016K of private reference data and another
+    flasher's write of the same car (private reference data)."""
 
     SIG = bytes([0x02, 0x80, 0x71, 0x25, 0x38, 0x1D])
     IDENT_9B = (b"038906016K  " + b"6483" + bytes([0x03, 0x00, 0x00, 0x48]) + SIG
@@ -631,7 +631,7 @@ class _RefusesBlockEcu(MockEcu):
     """An ECU that refuses every written block: its checksum routine answers
     7F 33 22 (conditionsNotCorrect) on every poll -- what a 038906016K did
     to an image whose content digest was stale
-    (Reference/Logs/EDC16Checksumfailwritefail.txt)."""
+    (private reference data)."""
 
     def __init__(self, cal=None, stop_after=None):
         super().__init__(cal)

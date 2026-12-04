@@ -24,7 +24,7 @@ kind of unit comes in its module:
 | [ZF 6HP](modules/zf6hp/index.md) | ZF 6HP19/26/28 TCUs: definitions, shift/TCC tools, checksum. |
 | [ZF 8HP](modules/zf8hp/index.md) | ZF 8HP Gen1/Gen2 TCUs: definitions and checksum. |
 | [Aisin TR-xx](modules/aisin/index.md) | Aisin TR-60SN (09D) and TR-80SD TCUs: identification, and the 09D checksum. |
-| [VDO Cluster](modules/vdo/index.md) | VDO Mk4 instrument clusters: EEPROM definitions, checksum, needle sweep. |
+| [VDO Cluster](modules/vdo/index.md) | VDO instrument clusters: EEPROM definitions, checksum, needle sweep. |
 | [4F/4L HVAC](modules/hvac/index.md) | Audi Climatronic 4F/4L HVAC: firmware variables and checksum. |
 
 Each module has its own version number, independent of the app's, and

@@ -5,8 +5,8 @@ order: 60
 # Transmission control units
 
 Two **ECU** entries cover transmission control units. Both are **CAN only**:
-choosing one switches **Transport** to **CAN / TP 2.0 (J2534 / OpenPort)**.
-Leave the CAN rate at **500000 bit/s**. Switching **Transport** back to
+choosing one switches **Transport** to **CAN-Bus**.
+The CAN rate is 500000 bit/s. Switching **Transport** back to
 **K-line** afterwards selects **EDC16**, since neither works over K-line.
 
 | Entry | Units | Talks | Read | Write |
@@ -94,7 +94,7 @@ minute and opens it as a **full 2 MB image**: the calibration at its real
 address and 0xFF (erased) below it, so an exported `.bin` is placed
 correctly by other tools. Like every read it goes into a
 [project](../projects.md) — with a project tab in front the main window asks
-**Add to <project>** or **New project**; the standalone **OVT Flasher** saves
+**Add new binary to project** or **New project**; the standalone **OVT Flasher** saves
 it as an `.ovt` project by default, or as the raw image (`.bin`). The project
 records that it is a 6HP28 read, so a later write knows to use UDS.
 
@@ -130,7 +130,7 @@ The status line says which way the flasher talks to the TCU (*ISO15765* or
 
 **Read flash** reads the whole flash of a 09D TCU (no security unlock is
 needed) into a project, like every read (see
-[Reading](reading.md#where-the-read-goes)). Set **Transport** to **CAN / TP 2.0**
+[Reading](reading.md#where-the-read-goes)). Set **Transport** to **CAN-Bus**
 (1 MB flash) or to **K-line** (the early 512 KB unit: 5-baud wake-up at 10400
 baud, no speed-up, so a read takes about ten minutes). The K-line path has only
 been run against the simulator, not on a real TCU, and the 5-baud address (0x02)

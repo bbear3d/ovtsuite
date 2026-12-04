@@ -18,7 +18,7 @@ upload that stays short, fails the read: 0xFF is never put in place of data
 that was not read.
 """
 from . import edc16_blocks as B
-from .edc16 import StopRequested, KLineError, RangeRefused
+from .edc16 import StopRequested, KLineError, RangeRefused, PacketCorrupt
 from .transport import KLineTimeout
 
 #: a refused upload is split down to this before it is padded
@@ -27,8 +27,28 @@ _MIN_READ_CHUNK = 0x4000
 
 def _read_one_upload(fl, addr, sz, is_stop):
     """requestUpload(addr, sz) then stream exactly sz bytes. Raises KLineError
-    (RangeRefused for a refusal) when it cannot."""
-    fl._request_upload(addr, sz)
+    (RangeRefused for a refusal) when it cannot.
+
+    A plain KLineError -- the transport itself dying (the HEX-USB+CAN
+    cable's own documented pure-silence stall, or a bare "TP2.0: ECU
+    disconnected"), not PacketCorrupt/RangeRefused/KLineTimeout -- is
+    recovered here by reconnecting and resuming from the first byte still
+    missing (Edc16Flash._reconnect_and_resume), the same mechanism
+    Edc16Flash.read_flash uses for its own, separate upload loop. See that
+    method's own docstring for why (docs/HEX_USB_CAN_STATUS.md). TP
+    2.0-only, for the same reason given there: reconnecting is a no-op
+    over K-line."""
+    can_reconnect = getattr(fl.k, "is_tp20", False)
+    lead = 0                                    # bytes to drop from a resumed stream
+    try:
+        fl._request_upload(addr, sz)
+    except (PacketCorrupt, RangeRefused, KLineTimeout):
+        raise
+    except KLineError as ex:
+        if not can_reconnect:
+            raise
+        fl.log("Transport error requesting 0x%06X (%s); reconnecting." % (addr, ex))
+        lead = fl._reconnect_and_resume(addr, sz, 0, is_stop)
     got = bytearray()
     done = [False]
     while not done[0]:
@@ -38,13 +58,29 @@ def _read_one_upload(fl, addr, sz, is_stop):
             except Exception:
                 pass
             raise StopRequested("read stopped")
-        got.extend(fl._read_flash_packet(done))
+        try:
+            packet = fl._read_flash_packet(done)
+        except (PacketCorrupt, RangeRefused, KLineTimeout):
+            raise
+        except KLineError as ex:
+            if not can_reconnect:
+                raise
+            fl.log("Transport error at 0x%06X (%s); reconnecting and resuming."
+                   % (addr + len(got), ex))
+            done[0] = False
+            lead = fl._reconnect_and_resume(addr, sz, len(got), is_stop)
+            continue
+        if lead:
+            cut = min(lead, len(packet))
+            packet = packet[cut:]
+            lead -= cut
+        got.extend(packet)
     del got[sz:]
     if len(got) < sz:
         # the upload ended early: the rest was never sent, so it is not padded
         raise KLineError("EDC16 upload ended after 0x%X of 0x%X bytes" % (len(got), sz))
     try:
-        fl._request_transfer_exit()                 # per-upload exit (like MPPS)
+        fl._request_transfer_exit()                 # per-upload exit (as other flashers do)
     except Exception:
         pass
     return bytes(got)

@@ -299,7 +299,8 @@ def serve(dll_path: str, inp, out):
                             ("block_size", "t1_ms", "t3_ms", "ack_every",
                              "ignore_ecu_floor", "pace_ecu",
                              "tx_ack_every", "inter_send_ms", "send_ms",
-                             "pace_from_start", "backoff_on_flow")
+                             "pace_from_start", "backoff_on_flow",
+                             "tester_keepalive_ms")
                             if k in p}
                     params = TP.Tp20Params(**used)
                     tp["params_used"] = sorted(used)

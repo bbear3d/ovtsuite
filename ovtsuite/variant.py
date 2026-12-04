@@ -1173,11 +1173,12 @@ def coding_states(session):
 _VSS_IMP = "VSSCD_ImpPerDist_C"
 _VSS_SRC = "VSSCD_swtSigVal_C"
 _VSS_STYP = "VSSCD_swtSigType_C"
-# valid ImpPerDist raw range (physical 2.5 .. 20 Imp/m); used only as a
-# validity gate to disambiguate the ImpPerDist redirect from a neighbouring
-# parameter's redirect -- not as a value match, so any realistic (in-range)
-# retune is still found.
-_VSS_RAW_LO, _VSS_RAW_HI = 180_000_000, 1_440_000_000
+# Range gate (physical 1 .. 100 Imp/m = 1000 .. 100000 pulses/km) used ONLY by
+# the fallback bracket scan in ``vss_pulse_settings``, for a file whose coding
+# arrays give no block layout. It disambiguates the ImpPerDist redirect from a
+# neighbouring parameter's (e.g. a 0xFFFF0000 sentinel); the normal path
+# resolves the variant by slot and looks at no value at all.
+_VSS_RAW_LO, _VSS_RAW_HI = 36_000_000, 3_600_000_000
 
 
 def _coding_redirects(data, arr_base, main_lo, main_hi, target, valid):
@@ -1303,8 +1304,25 @@ def vss_pulse_settings(session) -> List[dict]:
                     found.append(a)
         return found
 
-    imp_addrs = [imp.addr] + gather(
-        imp.addr, lambda a: _VSS_RAW_LO <= _u32(data, a) <= _VSS_RAW_HI)
+    # Resolved by slot, never by value: the pointer arrays say which main-block
+    # span each coding relocates and where, so the constant's copy is the same
+    # offset into the relocated block. Any stored value -- below 1000 pulses/km
+    # included -- is found. Only a file whose arrays give no layout (a stripped
+    # calibration read) falls back to the bracket scan, whose range gate is the
+    # one place a value is looked at.
+    blocks = (_switched_blocks(data, main_lo, main_hi, default, active)
+              if active is not None else None)
+    if blocks is not None:
+        variants = []
+        for base, act, ln in blocks:
+            a = act + (imp.addr - base)
+            if (base <= imp.addr < base + ln and 0 <= a + 4 <= len(data)
+                    and a not in variants):
+                variants.append(a)
+    else:
+        variants = gather(
+            imp.addr, lambda a: _VSS_RAW_LO <= _u32(data, a) <= _VSS_RAW_HI)
+    imp_addrs = [imp.addr] + variants
 
     off_sv = (src.addr - imp.addr) if src is not None else None
     prim_src = data[src.addr] if (src is not None and 0 <= src.addr < len(data)) \

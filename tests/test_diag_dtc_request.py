@@ -7,7 +7,7 @@
 
 P475 software (03G906016GC) takes statusOfDTC 00 only: its 0x18 descriptor
 lists status 00 and groups FF00/0000, so the ``18 02 FF 00`` other EDC16s
-answer draws ``7F 18 12`` there (Reference/Logs/CANReadCodesFailEDC16.txt).
+answer draws ``7F 18 12`` there (private reference data).
 """
 import pytest
 

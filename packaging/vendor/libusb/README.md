@@ -32,9 +32,37 @@ with any compatible build. Its source is at the release page above.
 
 ## macOS
 
-The macOS app can carry a libusb-1.0 dylib in `Contents/Frameworks`
-(`packaging/ovtsuite.spec`, `_macos_libusb`). Nothing is downloaded by the
-build; the spec takes the first usable copy of, in order:
+The macOS app carries `packaging/vendor/libusb/macos/libusb-1.0.0.dylib`, a
+**universal2** (arm64 + x86_64, minimum macOS 11) build of the official
+libusb 1.0.30, in `Contents/Frameworks` (`packaging/ovtsuite.spec`,
+`_macos_libusb`), so a user never has to install libusb. Its SHA-256 is in
+`macos/SHA256` (`tests/test_libusb_dll.py` checks it and the architectures).
+
+| | |
+|---|---|
+| Source | <https://github.com/libusb/libusb/releases/tag/v1.0.30> (`libusb-1.0.30.tar.bz2`) |
+| Archive SHA-256 | `fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf` |
+| Licence | LGPL-2.1-or-later, unmodified, a separate library |
+
+Rebuilding it (the release tarball ships `configure`; Xcode command line tools
+are enough):
+
+```
+export MACOSX_DEPLOYMENT_TARGET=11.0
+for A in arm64 x86_64; do
+  mkdir b-$A && cd b-$A
+  ../libusb-1.0.30/configure --host=$([ $A = arm64 ] && echo aarch64 || echo x86_64)-apple-darwin \
+      --disable-static --disable-udev CC="clang -arch $A" \
+      LDFLAGS="-Wl,-install_name,@rpath/libusb-1.0.0.dylib"
+  make -j8 && cd ..
+done
+lipo -create b-arm64/libusb/.libs/libusb-1.0.0.dylib \
+             b-x86_64/libusb/.libs/libusb-1.0.0.dylib -output libusb-1.0.0.dylib
+codesign -s - -f libusb-1.0.0.dylib      # the app build re-signs it with the app's identity
+```
+
+Then update `macos/SHA256`. The build fails when no usable dylib exists
+(`OVTSUITE_ALLOW_NO_LIBUSB=1` overrides). The spec takes the first usable copy of, in order:
 
 1. `packaging/vendor/libusb/macos/libusb-1.0*.dylib` (put an official or
    package-manager build there; not committed by default),

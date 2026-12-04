@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""A small, deterministic EDC16 'car' that writes KWHack-layout data logs.
+"""A small, deterministic EDC16 'car' that writes native-layout data logs.
 
 It reads the loaded calibration the way the ECU would (target map blend by
 atmospheric pressure, torque limit -> quantity via FMTC) and adds the physics
@@ -70,12 +70,12 @@ def _cells(namer, groups):
 
 
 def write_log(path, session, namer, groups, rows):
-    """``rows``: list of (t_seconds, {role: value}) -> KWHack CSV on ``groups``."""
+    """``rows``: list of (t_seconds, {role: value}) -> native CSV on ``groups``."""
     cells = _cells(namer, groups)
     chans = [lf.Channel(g, f, label, unit, sig) for g, f, label, sig, unit in cells]
     t0 = datetime(2026, 9, 30, 12, 0, 0)
     with open(path, "w", encoding="utf-8", newline="") as fh:
-        w = lf.KwhackWriter(fh, chans)
+        w = lf.NativeWriter(fh, chans)
         for t, vals in rows:
             texts = []
             for g, f, label, sig, unit in cells:

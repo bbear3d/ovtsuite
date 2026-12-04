@@ -17,7 +17,7 @@ binary, tied to that full binary.
 Usage:  python tools/generate_layouts.py  [--bin-dir=DIR] [--if-stale]
 
 Only the binaries are needed (no XDFs); run it whenever a full binary is added
-to Reference/Binaries so the shipped catalogue grows with the collection.
+to private reference data so the shipped catalogue grows with the collection.
 
 --if-stale (what build.ps1 passes) skips the whole scan when nothing that can
 change the result has changed.  Each run records a dependency file

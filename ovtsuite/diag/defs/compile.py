@@ -14,6 +14,7 @@ compiled pack validates exactly like its source.
 import gzip
 import json
 import os
+import zlib
 from typing import Any, Dict, List, Optional
 
 from .load import COMPILED_NAME, load_pack, load_sources, source_hash
@@ -34,6 +35,16 @@ def compiled_document(pack: Pack) -> Dict[str, Any]:
     return out
 
 
+def _gzip_content(path: str) -> Optional[bytes]:
+    """What the gzip file at ``path`` unpacks to; None when there is none or
+    it does not read."""
+    try:
+        with gzip.open(path, "rb") as fh:
+            return fh.read()
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
 def compile_pack(src: str, out: Optional[str] = None, check: bool = True) -> str:
     """Compile the pack at ``src`` (its source documents, never a compiled
     form already beside them) to ``out`` (default: ``<src>/pack.json.gz``).
@@ -50,10 +61,15 @@ def compile_pack(src: str, out: Optional[str] = None, check: bool = True) -> str
     if out.endswith(".gz"):
         # mtime 0 and no embedded name: the same sources give the same bytes,
         # so a module package's content fingerprint only changes when the
-        # definitions do (the build_modules pre-pass recompiles every time)
+        # definitions do (the build_modules pre-pass recompiles every time).
+        # zlib builds differ in the bytes they compress to, so a file that
+        # already holds this content is left as it is.
+        payload = data.encode("utf-8")
+        if _gzip_content(out) == payload:
+            return out
         with open(out, "wb") as raw:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as fh:
-                fh.write(data.encode("utf-8"))
+                fh.write(payload)
     else:
         with open(out, "w", encoding="utf-8") as fh:
             fh.write(data)

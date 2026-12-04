@@ -43,6 +43,7 @@ from .defs.schema import as_int
 from . import palette_items as PI
 from .gui_live_view import GroupEntry, LiveDataView, Reading
 from .gui_palette import CommandPalette
+from .gui_explorer import ExplorerDialog
 from .gui_procedures_page import ProceduresPage
 from .gui_rail import ConnectByAddressDialog, ModuleRail
 from .gui_report_page import ReportPage
@@ -51,7 +52,7 @@ from .gui_widgets import (Chip, ChipButton, button_qss, CountBadge, ElidedLabel,
 from .journal import Journal
 from .kw1281 import Refused
 from .model import Fault, ModuleInfo, ScanResult, Vehicle, diff_scans
-from .session import ModuleSession, NotSupported
+from .session import ModuleSession, NotSupported, profile_of
 
 TOOL = "diag"
 SETTINGS_GROUP = "diag"
@@ -583,7 +584,7 @@ class DiagWindow(QtWidgets.QDialog):
         # the link: interface, transport, CAN rate -- in a popover behind the chip
         self.transport = QtWidgets.QComboBox()
         self.transport.addItem("K-line", "kline")
-        self.transport.addItem("CAN", "can")
+        self.transport.addItem("CAN-Bus", "can")
         self.transport.addItem("UDS", "uds")
         self.transport.currentIndexChanged.connect(self._transport_changed)
         self.iface = QtWidgets.QComboBox()
@@ -817,12 +818,18 @@ class DiagWindow(QtWidgets.QDialog):
                                      "adaptation, actuator tests and basic settings -- a different thing from the login")
         self.security_btn.clicked.connect(self.security_access)
         r2.addWidget(self.security_btn)
+        self.explore_btn = QtWidgets.QPushButton("Explore...")
+        self.explore_btn.setToolTip("Module explorer: read-only probing of this KWP2000 module -- which identification "
+                                    "options, measuring groups, data identifiers and fault requests it answers")
+        self.explore_btn.clicked.connect(self.open_explorer)
+        self.explore_btn.setEnabled(False)
+        r2.addWidget(self.explore_btn)
         self.disc_all_btn = QtWidgets.QPushButton("Disconnect all")
         self.disc_all_btn.setToolTip("Close every open session (several modules can be live at once over CAN)")
         self.disc_all_btn.clicked.connect(self.disconnect_all)
         self.disc_all_btn.setVisible(False)
         r2.addWidget(self.disc_all_btn)
-        for b in (self.login_btn, self.security_btn, self.disc_all_btn):
+        for b in (self.login_btn, self.security_btn, self.explore_btn, self.disc_all_btn):
             style_button(b, "ghost")
         hv.addLayout(r2)
         cv.addWidget(head)
@@ -1389,6 +1396,7 @@ class DiagWindow(QtWidgets.QDialog):
             return
         self._transport_idx = self.transport.currentIndex()
         self._sync_can_rate()
+        self.rail.set_kline_scan(self.transport.currentData() == "kline")
         self._close_bus()
         self.refresh_interfaces()
         self._fill_multi_modules()
@@ -1494,6 +1502,7 @@ class DiagWindow(QtWidgets.QDialog):
             if bits:
                 tips[r["addr"]] = "\n".join(bits)
         self.rail.set_modules(rows, infos, set(self._lives), self._gateway_absent(), tips)
+        self.rail.set_kline_scan(self.transport.currentData() == "kline")
         self.rail.set_summary(self._rail_summary())
         self._update_footer()
         if hasattr(self, "multi_module"):
@@ -2248,14 +2257,24 @@ class DiagWindow(QtWidgets.QDialog):
         res = self._res
         bus = self._ensure_bus() if transport == "can" else None
         previous = self._garage.latest_scan(self._vehicle.id) if self._vehicle is not None else self._scan
+        scope = self.rail.scan_scope() if transport == "kline" else ""
+        if scope == "full":                    # a deep scan: every address 00-7F, the table's own rows where it has them
+            rows = SC.full_range_rows(rows)
+        kline_scope = "known" if scope in ("known", "full") else "common"
+        what = ""
+        if transport == "kline":
+            n = len(SC.scannable(rows, "kline", kline_scope))
+            what = " %d addresses, %s if none answers" % (n, SC.estimate_text(SC.estimate_kline_seconds(n)))
 
         def job(ctx):
             return SC.scan_vehicle(it, transport, vehicle, res, modules=rows, log=ctx.log,
-                                   progress=ctx.progress, is_stop=ctx.is_stop, can_rate=rate, bus=bus)
+                                   progress=ctx.progress, is_stop=ctx.is_stop, can_rate=rate, bus=bus,
+                                   kline_scope=kline_scope)
 
         def done(result: ScanResult):
             self._scan = result
             self._modules = list(result.modules)
+            self._record_profiles(result.reached)
             self._rebuild_rail()
             if self._vehicle is not None:
                 p = self._garage.save_scan(result)
@@ -2277,7 +2296,7 @@ class DiagWindow(QtWidgets.QDialog):
                     len(d.changed))
             self.status.setText(msg)
 
-        self._start(job, done, "Scanning...")
+        self._start(job, done, "Scanning..." + what)
 
     # ------------------------------------------------------- live sessions
     @property
@@ -2327,6 +2346,7 @@ class DiagWindow(QtWidgets.QDialog):
             b.setEnabled(on)
         long_coding, uds, kwp = self._coding_flags
         self.security_btn.setEnabled(on and kwp)
+        self.explore_btn.setEnabled(bool(on and live.sess.kwp is not None and live.sess.uds is None))
         self.coding_write_btn.setEnabled(on and not long_coding)
         self.long_coding_write_btn.setEnabled(on and uds)
         self._sync_procedures_page()
@@ -2412,6 +2432,62 @@ class DiagWindow(QtWidgets.QDialog):
         live.stop()
         self.status.setText("Disconnecting %s..." % live.addr)
 
+    def _record_profiles(self, infos):
+        """What worked for each K-line KWP2000 module that answered -- the header it
+        is asked at, its session byte, keyword, parity and init -- goes on its row in
+        the local pack, so the next connection starts from it (the same file the
+        baud rate goes in). Only a connection that worked is recorded."""
+        try:
+            from . import learned as LN
+        except Exception:
+            return
+        changed = 0
+        for info in infos:
+            prof = profile_of(info)
+            if not prof:
+                continue
+            try:
+                _path, did = LN.record_kline_link(info.addr, prof, 0, self.generation, info.name)
+            except Exception as ex:                                  # noqa: BLE001
+                self._log("Could not record the K-line profile of %s: %s" % (info.addr, ex))
+                continue
+            if did:
+                changed += 1
+                h = prof.get("header")
+                self._log("K-line profile of %s recorded in your local pack (header %s, session %s)" % (
+                    info.addr, h if h == "none" else ("0x%02X" % h if isinstance(h, int) else "?"),
+                    "-" if prof.get("session") is None else "0x%02X" % prof["session"]))
+        if changed:
+            self._refresh_resolver()
+
+    def _refresh_resolver(self):
+        """Re-read the packs so a row just recorded is used on the next connect
+        (no UI rebuild: open sessions keep their resolver)."""
+        try:
+            self._packs = D.load_all(self._errors)
+            self._res = D.Resolver(self._packs)
+        except Exception as ex:                                      # noqa: BLE001
+            self._log("Could not reload the definitions: %s" % ex)
+
+    def open_explorer(self):
+        """The module explorer on the selected module's open session."""
+        live = self._live
+        if live is None or live.sess is None or live.sess.kwp is None:
+            self.status.setText("Connect to a KWP2000 module first")
+            return
+        dlg = ExplorerDialog(live, self, save=self._save_explored)
+        dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._explorer = dlg
+        dlg.show()
+
+    def _save_explored(self, addr: str, caps: dict):
+        from . import learned as LN
+        info = self._module_info(addr)
+        _path, changed = LN.record_kline_link(addr, {"caps": caps}, 0, self.generation,
+                                              info.name if info is not None else "")
+        self._log("Explorer results for %s %s in your local pack" % (addr, "recorded" if changed else "already recorded"))
+        self._refresh_resolver()
+
     def disconnect_all(self):
         self._multi_running = False
         for addr in list(self._lives):
@@ -2431,6 +2507,7 @@ class DiagWindow(QtWidgets.QDialog):
                     self._log("K-line baud %d recorded in your local pack for %s" % (baud, info.addr))
             except Exception as ex:
                 self._log("Could not record the K-line baud: %s" % ex)
+        self._record_profiles([info])
         if live.addr == self._current_addr():
             self.connect_btn.setEnabled(True)
         self._update_connect_button()

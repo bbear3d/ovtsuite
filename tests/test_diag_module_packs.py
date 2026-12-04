@@ -204,3 +204,52 @@ def test_compiled_pack_is_byte_stable(tmp_path):
     with open(a, "rb") as fa, open(b, "rb") as fb:
         assert fa.read() == fb.read()
     assert D.load_pack(a).docs[0].body["codes"][0]["text"] == "one"
+
+
+# ---------------------------------------------- the same pack on every machine
+def _nested_pack(root):
+    _write(str(root / "pack.yaml"), "format: 1\nid: p\nversion: 1.0.0\ntitle: t\npublisher: p\nlicense: MPL-2.0\n")
+    _write(str(root / "sub" / "faults.yaml"), "format: 1\nkind: faults\nmatch: {addr: '01'}\n"
+           "codes:\n- {id: p.fault.v00001, vag: 1, text: one}\n")
+
+
+def test_document_paths_use_forward_slashes(tmp_path):
+    root = tmp_path / "p"
+    _nested_pack(root)
+    assert [d.path for d in L.load_sources(str(root)).docs] == ["sub/faults.yaml"]
+    assert [d.path for d in D.load_pack(D.compile_pack(str(root))).docs] == ["sub/faults.yaml"]
+
+
+def test_compile_keeps_a_file_that_already_holds_the_content(tmp_path):
+    """Another zlib compresses the same content to other bytes; that is not a
+    change to the committed pack."""
+    root = tmp_path / "p"
+    _nested_pack(root)
+    out = D.compile_pack(str(root))
+    with gzip.open(out, "rb") as fh:
+        content = fh.read()
+    other = gzip.compress(content, compresslevel=0, mtime=0)
+    with open(out, "wb") as fh:
+        fh.write(other)
+    D.compile_pack(str(root))
+    with open(out, "rb") as fh:
+        assert fh.read() == other
+    # changed sources, or a file that does not read, are written again
+    _write(str(root / "sub" / "faults.yaml"), "format: 1\nkind: faults\nmatch: {addr: '01'}\n"
+           "codes:\n- {id: p.fault.v00001, vag: 1, text: two}\n")
+    D.compile_pack(str(root))
+    assert D.load_pack(out).docs[0].body["codes"][0]["text"] == "two"
+    with open(out, "wb") as fh:
+        fh.write(other[:20])
+    D.compile_pack(str(root))
+    assert D.load_pack(out).docs[0].body["codes"][0]["text"] == "two"
+
+
+def test_committed_module_packs_match_their_sources(tmp_path, build_diag_defs):
+    """Each committed ``pack.json.gz`` holds exactly what compiling its sources
+    here gives, so building on this machine leaves the tree unchanged."""
+    dirs = build_diag_defs.module_pack_dirs()
+    for i, d in enumerate(dirs):
+        built = D.compile_pack(d, str(tmp_path / ("%d.json.gz" % i)))
+        with gzip.open(built, "rb") as a, gzip.open(os.path.join(d, L.COMPILED_NAME), "rb") as b:
+            assert a.read() == b.read(), d

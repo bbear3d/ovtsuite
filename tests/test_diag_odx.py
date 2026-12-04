@@ -68,7 +68,7 @@ ODX_D = """<?xml version="1.0"?>
 </DTCS></DTC-DOP></DTC-DOPS>
 </DIAG-LAYER-CONTAINER></ODX>"""
 
-# the shape of Bear's real 8HP SGO flash ODX (Reference/ZF8HP/SGO/ALX52/_raw/*.odx)
+# the shape of Bear's real 8HP SGO flash ODX (private reference data)
 ODX_F = """<?xml version="1.0"?>
 <ODX MODEL-VERSION="2.0.1"><FLASH ID="FL_4M0927158AA_1009"><SHORT-NAME>FL_4M0927158AA_1009</SHORT-NAME>
 <ECU-MEMS><ECU-MEM ID="EM"><SHORT-NAME>EM</SHORT-NAME><MEM>

@@ -13,7 +13,7 @@ number-to-meaning mapping is NOT in the calibration data. This module keeps a *p
 mean, from whichever source we can get:
 
   * an original A2L / DAMOS MEASUREMENT section (names + addresses), or
-  * a disassembly pass over the firmware's signal-descriptor table
+  * a pass over the firmware's own signal-descriptor table
     (id -> RAM source + scaling), or
   * a VCDS/VAG-COM label file (group/field -> description), or
   * hand curation.
@@ -83,7 +83,7 @@ class SignalInfo:
         return "%d - %s%s" % (self.id, self.name, u)
 
     def _intnum(self):
-        """The raw internal signal number the disassembly pass recorded in the
+        """The raw internal signal number the firmware pass recorded in the
         note ('intnum=8002 unresolved'), or None."""
         import re
         m = re.search(r"intnum=(\d+)", self.note or "")

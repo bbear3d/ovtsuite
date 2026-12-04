@@ -5,8 +5,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Diagnostic session for live data and fault codes over K-line.
 
-Ported from KWHack's ``Tester.Kwp2000Diag`` / ``LiveDataLoggingViewModel``:
-
 EDC16 (KWP2000): 5-baud slow init at 10400 -> ``startDiagnosticSession 89``
 (the ECU answers readEcuIdentification in the default state but ignores
 measuring-block reads until a session is open) -> optional link-speed raise
@@ -32,13 +30,13 @@ through late P+) serves startCommunication, startDiagnosticSession 85/89 and
 the OBD modes 01-04/06/07/09 and nothing else -- no 21, so no measuring
 blocks. So EDC15 is
 KW1281 only, and a KWP2000 answer is reported, not followed. There is no
-link-speed switch in KW1281; the logger uses KWHack's fast KW1281 timing. On
+link-speed switch in KW1281; the logger uses fast KW1281 timing. On
 a J2534 device KW1281 needs the byte-stream link
 :class:`~ovtsuite.flash.kline_j2534_raw.J2534RawKLine` (the logger's
 ``kline_over_j2534`` picks it).
 
 Cells are decoded with the standard VAG measuring-block formula table
-(blafusel.de KW1281 formulas, as in KWHack's ``SensorValue``) into a numeric
+(blafusel.de KW1281 formulas) into a numeric
 value plus unit; the raw triple is kept for the log.
 """
 import math
@@ -66,7 +64,7 @@ class StopRequested(Exception):
 
 
 #: readDiagnosticTroubleCodesByStatus parameters, tried in turn: statusOfDTC
-#: 02 (KWHack's) then 00 -- the only one P475 software takes: its 0x18
+#: 02 then 00 -- the only one P475 software takes: its 0x18
 #: descriptor lists status 00 and groups FF00/0000, and 02 draws NRC 0x12.
 DTC_REQUESTS = (bytes([0x02, 0xFF, 0x00]), bytes([0x00, 0xFF, 0x00]))
 
@@ -337,8 +335,7 @@ def cable_is_ch34x(port_name: str) -> bool:
 def kw1281_identity(blocks: Sequence[bytes]) -> Tuple[str, Optional[int], Optional[int]]:
     """``(text, coding, workshop code)`` from a KW1281 wake-up's blocks.
 
-    The text is the ASCII identification blocks only, as KWHack's
-    ``ControllerInfo.AsciiText`` has it: one string the ECU cut into
+    The text is the ASCII identification blocks only, as one string the ECU cut into
     fixed-length blocks (so pieces are joined with nothing between them, then
     runs of spaces collapsed), each character's top bit dropped -- on the
     first byte it is the "more data via ReadIdent" flag, not a character.
@@ -387,7 +384,7 @@ class DiagSession:
         self.coding: Optional[int] = None
         self.workshop_code: Optional[int] = None
         #: KW1281 fast timing (1 ms R6, no block lead) -- the logger's choice,
-        #: as KWHack's live data always uses it
+        #: live data always uses it
         self.fast_kw1281 = bool(fast_kw1281)
         #: the 0x18 parameters this ECU accepted (see DTC_REQUESTS)
         self._dtc_form: Optional[bytes] = None
@@ -684,8 +681,8 @@ class DiagSession:
         blk = kw.receive_block()
         if blk[2] != BT_GROUP_READ_RESPONSE:
             # NAK, or a block this reader does not decode (the 02 text form,
-            # an ACK): the group is unavailable, as KWHack's GroupReadMany has
-            # it. The dialog is still in step -- the block arrived whole with
+            # an ACK): the group is unavailable.
+            # The dialog is still in step -- the block arrived whole with
             # the right counter -- so this is no reason to drop the session.
             return None
         return parse_cells(blk[3:], drop_echo=False)

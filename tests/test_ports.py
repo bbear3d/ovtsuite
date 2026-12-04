@@ -9,7 +9,7 @@ Bear: "COM port selection on Linux lists a bunch of non com port devices" -- the
 32 /dev/ttyS* placeholders the 8250 driver always creates (newer kernels put
 them on the serial-base bus, so pyserial's own "platform" filter misses them),
 Bluetooth rfcomm links, and so on. A port is now listed only when it is
-USB-backed or the kernel reports real UART hardware behind it (KWHack's rule).
+USB-backed or the kernel reports real UART hardware behind it.
 """
 import os
 import sys
@@ -126,3 +126,64 @@ def test_no_j2534_device_offers_high_including_the_direct_sm2():
     class Dll:                                            # a vendor-DLL J2534 device
         dll = "x.dll"
     assert gf.cable_allows_high(Dll()) is False
+
+
+def test_the_os_port_of_a_directly_driven_cable_is_not_offered(monkeypatch):
+    for plat in ("darwin", "linux", "win32"):
+        monkeypatch.setattr(ports.sys, "platform", plat)
+        ftdi_p = P("COM3", 0x0403, 0x6001)
+        ch_p = P("COM4", 0x1A86, 0x7523)
+        assert ports.check(ftdi_p).listed                   # no direct driver: keep it
+        assert not ports.check(ftdi_p, {0x0403}).listed
+        assert not ports.check(ch_p, {0x1A86}).listed
+        assert ports.check(ch_p, {0x0403}).listed           # other vendor untouched
+
+
+def test_an_openport_is_never_offered_as_a_port_whatever_is_hidden(monkeypatch):
+    for plat in ("darwin", "linux", "win32"):
+        monkeypatch.setattr(ports.sys, "platform", plat)
+        for hide in ((), {0x0403}):
+            assert not ports.check(P("x", 0x0403, 0xCC4D), hide).listed
+
+
+FTDI_ENTRY = ("FTDI:A1", "FTDI A1")
+CH_ENTRY = ("ch34x://1a86:7523/1-2", "CH340")
+
+
+def test_an_ftdi_cable_hides_its_os_port_on_every_platform(monkeypatch):
+    for plat in ("darwin", "linux", "win32"):
+        monkeypatch.setattr(ports.sys, "platform", plat)
+        assert ports.direct_vendors([FTDI_ENTRY]) == {0x0403}
+        assert ports.direct_vendors([("ftdi://ftdi:232r:A1/1", "x")]) == {0x0403}
+        assert ports.direct_vendors([]) == set()
+
+
+def test_a_ch34x_cable_hides_its_os_port_only_on_macos(monkeypatch):
+    monkeypatch.setattr(ports.sys, "platform", "darwin")
+    assert ports.direct_vendors([CH_ENTRY]) == {0x1A86}
+    for plat in ("linux", "win32"):
+        monkeypatch.setattr(ports.sys, "platform", plat)
+        assert ports.direct_vendors([CH_ENTRY]) == set()
+        assert ports.direct_vendors([CH_ENTRY, FTDI_ENTRY]) == {0x0403}
+
+
+def test_scan_hides_the_ftdi_port_but_keeps_a_ch34x_one_on_windows(monkeypatch):
+    from serial.tools import list_ports
+    monkeypatch.setattr(ports.sys, "platform", "win32")
+    monkeypatch.setattr(list_ports, "comports",
+                        lambda: [P("COM3", 0x0403, 0x6001), P("COM4", 0x1A86, 0x7523),
+                                 P("COM5", 0x067B, 0x2303)])
+    got = [c.info.device for c in ports.scan([FTDI_ENTRY, CH_ENTRY]) if c.listed]
+    assert got == ["COM4", "COM5"]
+    # no direct entries listed: every port stays
+    assert [c.info.device for c in ports.scan([]) if c.listed] == ["COM3", "COM4", "COM5"]
+
+
+def test_a_caller_that_listed_the_direct_cables_does_not_list_them_again(monkeypatch):
+    from ovtsuite.flash import ftdi
+    from serial.tools import list_ports
+    def boom():
+        raise AssertionError("listed twice")
+    monkeypatch.setattr(ftdi, "list_ftdi_ports", boom)
+    monkeypatch.setattr(list_ports, "comports", lambda: [P("COM3", 0x0403, 0x6001)])
+    assert ports.cable_ports([FTDI_ENTRY]) == []

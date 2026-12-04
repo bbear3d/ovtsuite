@@ -816,7 +816,7 @@ def zf8hp_profile() -> EcuProfile:
     profile EXPECTS it: 0x23/0x35 are refused outside 0x4F (7F) or before the
     read level is accepted (33); with strict_key a wrong key is 35 invalidKey,
     otherwise logged as MISMATCH and let through so a tool's real exchange can
-    still be captured. Serve it a 2 MB image from Reference/ZF8HP/OEM."""
+    still be captured. Serve it a 2 MB image from private reference data."""
     return EcuProfile(
         name="8hp", title="ZF 8HP (Gen1 AL551) TCU",
         idents=dict(_ZF8HP_IDENT), live={},
@@ -835,7 +835,7 @@ def zf8hp_gen2_profile() -> EcuProfile:
     _finish_download). Identification is read from the served image's own
     records (zf8hp.uds_identification). Read access and the write tape are
     ASSUMED shared with Gen1 (unverified on a car). Serve it a 3 MB 4M0-family
-    image assembled from a Reference/ZF8HP/SGO/ALX52 FRF."""
+    image assembled from a private reference data FRF."""
     return EcuProfile(
         name="8hp-gen2", title="ZF 8HP Gen2 (ALX52) TCU",
         idents=dict(_ZF8HP_GEN2_IDENT), live={},

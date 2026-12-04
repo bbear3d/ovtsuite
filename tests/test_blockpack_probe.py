@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """The probe on the bytes the ECUs really sent (docs/LOGGING_BLOCKS_PLAN.md,
-Phase 0): the LQ's group 17 from Reference/Logs/VCDS-Autoscan.log, an empty
+Phase 0): the LQ's group 17 from private reference data, an empty
 HVAC group from HVACallmeasuringblocks.log, and the EDC15 KW1281 empty slot
 ``11 20 20`` from the GN's cell builder (0A:A746)."""
 from ovtsuite.datalog.blockpack.probe import GroupExpectation, check, check_group

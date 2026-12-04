@@ -97,7 +97,7 @@ def test_a_read_descriptor_chunks_only_over_can():
     assert kline["upload_chunk"] == 0, "K-line takes the whole region in one upload"
 
     # Over CAN this ECU refuses a single 512 KB requestUpload and drops the session
-    # about a minute in; MPPS reads it as 8 x 64 KB by address.
+    # about a minute in; other flashers read it as 8 x 64 KB by address.
     assert can["upload_chunk"] == staged.CAN_UPLOAD_CHUNK == 0x10000
     assert kline["regions"] == [{"addr": CAL_START, "size": CAL_SIZE}]
 

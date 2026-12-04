@@ -11,16 +11,16 @@ KWP2000 messages inside them; KWP2000 and KW1281 on K-line. Use it to see
 exactly what another tool sends, in what order and with what timing — and
 save it to a capture file to study later.
 
-Open it with **Tools > Bus sniffer (J2534)...** in the main window, or on its
+Open it with **Tools > Bus sniffer...** in the main window, or on its
 own with the **OVT Sniffer** shortcut. It needs no file open.
 
 ![The bus sniffer decoding a TP 2.0 diagnostic session](images/sniff-dialog.png)
 
 ## Capture a tool's session on CAN
 
-1. Connect a J2534 device (or an OpenPort 2.0) to the same CAN as the tool
+1. Connect your CAN interface to the same CAN as the tool
    and the control unit — at the OBD port, or on the bench.
-2. **Source:** **J2534 device**. Pick it in **Device:** (press **Refresh** if
+2. **Source:** **Interface**. Pick it in **Device:** (press **Refresh** if
    you plugged it in after opening the sniffer).
 3. **Mode:** **CAN**, **Bit rate:** **500000** for the drivetrain CAN on most
    cars of this era.
@@ -37,7 +37,7 @@ own with the **OVT Sniffer** shortcut. It needs no file open.
 
 There are two ways to listen to a K-line:
 
-- **Through a J2534 device** — **Source:** **J2534 device**, **Mode:**
+- **Through an interface** — **Source:** **Interface**, **Mode:**
   **K-line**, the **Baud:** and protocol (**ISO 14230** or **ISO 9141**). The
   device shares the wire with the other tester and sees both directions, but
   only as complete messages: the 5-baud wake-up and bytes that are not a valid
@@ -61,12 +61,26 @@ For the serial tap:
 
 ## Capture several buses at once
 
-To watch a K-line **and** a CAN bus together (a KKL cable and a J2534 / SM2 /
-OpenPort device, say), press **Add source**. A second row appears under the
-first, with its own kind (**J2534 CAN**, **J2534 K-line** or **Serial K-line
-tap**), device or port, rate and options; add more the same way (up to six,
-named A, B, C...) and **Remove** the ones you do not want. **Start** opens
-every source and **Stop** closes them all.
+To watch a K-line **and** a CAN bus together (a KKL cable and a CAN interface, say), every source
+gets its own **card**: a coloured bar on
+the left (the same tint as that source's rows in the **Source** column), its
+letter, its kind, its device or port, a status chip, and its options (rate,
+29-bit ids, follow speed changes...) on the line under it. Source **A** is the
+first card; **Add source** adds B, C... (up to six) and **Remove** on a card
+drops it. The buttons above the cards act on the whole capture:
+
+- **CAN + K-line preset** sets A to the CAN-Bus interface at
+  500000 and B to a serial K-line tap at 10400, picking an FTDI cable for B
+  when one is plugged in. Check the devices, then press **Start**.
+- **Refresh devices** rescans devices and ports.
+- **Start** opens every source and **Stop** closes them all.
+
+The status chip says where a source stands: **ready**, **starting...**, then
+what the device reports while it runs (for example "CAN at 500000, battery
+12.4 V") with a count of the rows it has delivered, **stopped**, or **failed**.
+A source that cannot start (no device picked, or the same device or port as an
+earlier source) shows **needs fix** and a note on its card before you press
+**Start**.
 
 - Each source needs its own device or port. Two sources set to the same one
   are refused with a message naming them, because a device cannot be opened
@@ -86,14 +100,13 @@ every source and **Stop** closes them all.
 - A device that gives no usable hardware timestamp (the OpenPort's K-line
   packets carry none) is stamped with the computer's clock when its data is
   read, so its rows still fall in time order.
-- **Send** gets a source box when there are several J2534 sources: pick which
+- **Send** gets a source box when there are several interface sources: pick which
   one transmits; the data template follows that source's bus (CAN or
   K-line), and a source that has stopped is said to have stopped. Serial taps
   never transmit. Changing a rate box applies live
   to its own source.
 
-With a single source the window looks and behaves as before: no Source
-column, no source box.
+With a single source there is just card A: no Source column, no source box.
 
 ## The two tables
 
@@ -144,8 +157,10 @@ a filter re-decodes everything held so far.
 ## Capture files
 
 **Record to:** writes every frame to a text file as it arrives. The default
-name is `capture_` plus the date and time, `.log`, in the folder you last
-saved a log to; **...** picks another. Each line is one frame:
+name is `capture_` plus the date and time, `.log`, in the **Sniffer** folder of
+your Documents folder's `OVT-Suite` folder (next to the flash trace logs; it is
+created when you press **Start**). **...** picks another folder, which is kept
+for the rest of the session. Each line is one frame:
 
 ```
 (1760000000.002000) can 200#01C00010000301
@@ -157,7 +172,7 @@ device, bus and rate (with several sources, one per source). A capture of
 several sources tags each line with its source, for example
 `(1760000000.002000) can 200#01C00010000301 @A`; lines without a tag, from
 single-source captures and older files, load as before. The layout follows candump logs, so plain candump logs
-open here too, as do the byte logs of KWHack's K-line sniffer.
+open here too, as do the byte logs of a K-line sniffer.
 
 The file is written as the records arrive. Should a record turn up later than
 the merge window and out of time order, the file is rewritten sorted when you

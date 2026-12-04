@@ -8,7 +8,7 @@ OpenPort 2.0; K-line UNCONFIRMED for this TCU, not implemented here).
 
 Protocol decoded from two real CAN captures of a 3rd-party flasher tool doing a
 full read and a full write of a 4F9910156A_0020 (6HP-19A, 3.0TFSI RdW) TCU --
-Reference/Logs/``6HP-19A CAN Bus Read.log`` / ``...Write.log`` -- reassembled
+private reference data``6HP-19A CAN Bus Read.log`` / ``...Write.log`` -- reassembled
 with :mod:`ovtsuite.sniff.tp20` and cross-checked byte-for-byte: the read
 reconstructs identically to the tool's own ``..._maps-sniffed.bin`` (see
 project memory ``zf6hp-flash-transport``), and both logs' request/response
@@ -87,10 +87,10 @@ history):
    crypt=1 sections use, not per-file) -- with NO extra whole-file XOR 0xFF
    layer on the wire (that part is unique to the .sgo file at rest).
    Confirmed by fully decoding both written areas of a real capture
-   (Reference/Logs/6hp-write9.log) with
+   (private reference data) with
    :func:`ovtsuite.flash.crypto.zf6hp_bcb_decode` and diffing against the
    reference calibration
-   (Reference/Logs/4F9910156A_0020_AG6_09L_3,0TFSI_RdW_maps-sniffed.bin):
+   (private reference data,0TFSI_RdW_maps-sniffed.bin):
    zero byte differences over the full decoded length of both areas (65408
    bytes @ 0x040000, 196480 bytes @ 0x050000). This was Bear's hypothesis,
    directly verified -- see project memory ``zf6hp-flash-transport``.
@@ -298,8 +298,8 @@ class SecurityKeyRequired(KLineError):
     only fires for an unrecognized level, e.g. a TCU hardware variant with a
     different write tape (see the SA2 finding in project memory
     ``zf6hp-flash-transport`` for where the write tape actually came from --
-    the ECU's own raw .sgo flash-delivery container, not a binary disassembly
-    or a BDM/JTAG dump)."""
+    the ECU's own raw .sgo flash-delivery container, never anyone's compiled
+    code or a BDM/JTAG dump)."""
 
 
 def default_encrypt_fn(area_plaintext: bytes) -> bytes:

@@ -54,6 +54,43 @@ module's version when they change). A page's `context:` names the dialog
 classes F1 opens it for. See `docs/HELP.md`; `tests/test_helpdocs.py` checks
 links and contexts.
 
+## Public-release hygiene
+
+Comments must read safely once this repo's base and open-module sources are
+published (`tools/export_public.py`). Keep this in mind while writing a
+comment, not just before a release.
+
+* **No disassembly language.** Never write that something was
+  "disassembled", "reverse engineered from the binary", or similar -- state
+  the fact or logic a comment needs ("the ECU's own key check does X"), not
+  the method used to find it. Besides the IP concern, the word itself can
+  trip reverse-engineering/safety heuristics in other AI tools that later
+  read this code.
+* **A sniff may stay, but stay ambiguous.** A comment may say a fact was
+  "confirmed by a sniff" or "a captured session", but must not name the
+  specific tool or software that produced the capture (say "a widely-used
+  vendor tool", never the product name).
+* **No named third-party sample files.** Don't name a specific customer's
+  or sample DAMOS/OLS/A2L project in a comment. Generic format mentions
+  (".ols", ".dam", "WinOLS") are fine; a specific project's file name is
+  not.
+* **No test-specific detail.** "Tested" / "verified on hardware" is fine;
+  the specific ECU part number, date, or place of a test is not -- keep
+  those in private reference data (private) or project memory, never in a comment
+  that ships.
+* **HEX-CAN / HEX-V2 / OLSX stay closed-source.** Their cipher/key code
+  (`ovtsuite/flash/hexcan*.py`, `ovtsuite/flash/hexv2_link.py`,
+  `ovtsuite/definitions/olsx.py`) is listed in `PRIVATE_BASE_FILES` in
+  `tools/export_public.py` -- still compiled into the packages built here,
+  but left out (with any test that names them) of the public source export.
+  Give a new file of this kind the same treatment.
+* **MPPS stays unnamed and unpublished.** Don't name "MPPS" in a comment
+  (say "another flasher" / "other flashers"); a file that is specifically
+  about MPPS never ships in the public export.
+* **Before a release**, run `python tools/export_public.py list base` (and
+  `list vdo` / `list zf5hp` for the open modules) and read its LEAK lines --
+  not after every fix, just before calling the release ready.
+
 ## Table and cell colours: match the app standard
 
 Every new window or dialog with a table must draw cells and selection the

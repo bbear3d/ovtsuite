@@ -105,7 +105,7 @@ class _FakeWorker:
     def start_logging(self, channels, path):
         self.calls.append("start_logging")
         self._fh = open(path, "w", encoding="utf-8", newline="")
-        self._writer = L.KwhackWriter(self._fh, list(channels))
+        self._writer = L.NativeWriter(self._fh, list(channels))
         self._gen += 1
         return self._gen
 

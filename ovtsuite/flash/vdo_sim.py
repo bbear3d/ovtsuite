@@ -14,7 +14,7 @@ complement except the 0x03 terminator, the block counter advances on every
 block in either direction, a data block from the cluster is answered with an
 ACK block from the tester, and a dialogue ends with the cluster's ACK.
 
-The cluster logic follows what KWHack's VdoCluster path expects: custom
+The cluster logic follows what the flasher's cluster path expects: custom
 command unlock (``1B 80 01 02 03 04``), ReadSoftwareVersion (``1B 84 nn``),
 the per-ROM unlock code (``1B 9D``), access level / seed / key (``1B 96``),
 ReadEeprom (``19``) and WriteEeprom (``1A``) -- EEPROM access is NAKed until
@@ -34,11 +34,20 @@ class SimClusterLink:
     def __init__(self, eeprom: bytes, version: str = "VWK501MH 01.10",
                  ident: str = "1J0920806M  KOMBI+WEGFAHRSP VDO V07",
                  require_seed_key: bool = True, refuse_write_at=None,
-                 corrupt_write_at=None):
+                 corrupt_write_at=None, version_bytes: Optional[bytes] = None,
+                 no_seed: bool = False):
         from ..platforms.vdo import rom_bytes
+        #: the cluster's EEPROM, at its own size
         self.eeprom = bytearray(eeprom)
         self.version = version
-        self.version_bytes = rom_bytes(version)
+        # ``version_bytes`` is the raw reply of a cluster whose version is not
+        # the usual 8 characters and two numbers
+        self.version_bytes = (rom_bytes(version) if version_bytes is None
+                              else bytes(version_bytes))
+        self.no_seed = no_seed            # answers a seed request with no seed
+        self.reads: List[int] = []
+        #: addresses of reads or writes that reached past the EEPROM's end
+        self.overruns: List[int] = []
         self.ident = ident
         self.unlock_code = _vc.unlock_codes(version)[0]
         self.require_seed_key = require_seed_key
@@ -206,6 +215,8 @@ class SimClusterLink:
             if cmd == 0x96 and body[1] == 0x04:
                 return [[_vc.BT_CUSTOM, bytes([self.level])]]
             if cmd == 0x96 and body[1] == 0x01:
+                if self.no_seed:
+                    return [ACK]
                 self.seed = bytes([0x00, 0x5A, 0x00, 0xC3, 0x00, 0x17, 0x00,
                                    0xE8, 0x01, 0x00])
                 return [[_vc.BT_CUSTOM, self.seed]]
@@ -215,15 +226,22 @@ class SimClusterLink:
                     self.level = 7
                 return [ACK]
             return [NAK]
-        unlocked = self.code_ok and self.level == 7
+        unlocked = self.code_ok and (self.level == 7 or self.no_seed)
         if title == _vc.BT_READ_EEPROM:
             n, addr = body[0], (body[1] << 8) | body[2]
             if not unlocked:
                 return [NAK]
+            if addr + n > len(self.eeprom):
+                self.overruns.append(addr)
+                return [NAK]
+            self.reads.append(addr)
             return [[_vc.BT_READ_EEPROM_RESP, bytes(self.eeprom[addr:addr + n])]]
         if title == _vc.BT_WRITE_EEPROM:
             n, addr = body[0], (body[1] << 8) | body[2]
             data = bytes(body[3:3 + n])
+            if addr + n > len(self.eeprom):
+                self.overruns.append(addr)
+                return [NAK]
             if not unlocked or addr in self.refuse_write_at:
                 return [NAK]
             if addr in self.corrupt_write_at:

@@ -43,6 +43,7 @@ def _own_config(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "root", lambda: str(tmp_path / "garage"))
     monkeypatch.setattr(L, "interfaces", lambda: [L.Interface(data="mock", label="Mock device", kind="j2534")])
     monkeypatch.setattr(LN, "record_kline_baud", lambda *a, **k: ("", False))
+    monkeypatch.setattr(LN, "record_kline_link", lambda *a, **k: ("", False))
 
 
 def _pump(app, cond, limit=10.0):

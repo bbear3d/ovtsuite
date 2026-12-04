@@ -45,7 +45,7 @@ the selections you used last time.
 1. Connect the cable to the car (or bench) and the computer, ignition on,
    engine off.
 2. Choose the **ECU** first. Units that only talk over CAN switch
-   **Transport** to **CAN / TP 2.0** by themselves, and EDC15 and the VDO
+   **Transport** to **CAN-Bus** by themselves, and EDC15 and the VDO
    cluster switch it to **K-line**. Changing **Transport** to one a unit
    cannot use selects **EDC16**, the one entry that works on both.
 3. Pick the cable in **Port** (K-line) or **Device** (CAN). Click **Refresh**
@@ -81,8 +81,8 @@ installed; when it cannot, it asks before writing. Details:
 
 | Control | What it does |
 |---|---|
-| **File** / **Open file...** | OVT Flasher only: what a write sends (**No file chosen** until you open one) — an `.ovt` project, or a binary or container (`.bin`, `.ori`, `.sgo`, `.dim`, `.frf`, `.hvac`, and the older `.edc16`, `.edc15`, `.6hp`, `.edc15bak`). A project with several binaries, branches or versions asks which to write; the label then shows *project ▸ set · branch (version)*. An EDC15 file with an EEPROM — an `.edc15`, an old KWHack `.edc15bak`, or an EDC15 set of a project — loads both its flash and its EEPROM. |
-| **Transport** | **K-line**, or **CAN / TP 2.0 (J2534 / OpenPort)**. Next to it on CAN: the CAN bit rate (500000 bit/s unless you have a reason to change it). |
+| **File** / **Open file...** | OVT Flasher only: what a write sends (**No file chosen** until you open one) — an `.ovt` project, or a binary or container (`.bin`, `.ori`, `.sgo`, `.dim`, `.frf`, `.hvac`, and the older `.edc16`, `.edc15`, `.6hp`, `.edc15bak`). A project with several binaries, branches or versions asks which to write; the label then shows *project ▸ set · branch (version)*. An EDC15 file with an EEPROM — an `.edc15`, an old `.edc15bak`, or an EDC15 set of a project — loads both its flash and its EEPROM. |
+| **Transport** | **K-line**, or **CAN-Bus** (the specific interface is picked in **Port** / **Device**). The CAN bit rate is not a setting: the flasher uses 500000 bit/s. |
 | **Port** / **Device** | The cable or interface. K-line lists serial cables, FTDI cables driven directly, J2534 devices (marked **(J2534)**) and paired head units; CAN lists J2534 devices, an OpenPort on USB and CAN-capable head units. See [Cables and interfaces](cables.md). |
 | **Refresh** | Scans for cables again. The list says **Scanning for devices...** while it looks. |
 | **Pair head unit...** | Adds a KW-Dash head unit, so the cable plugged into it appears in the list. See [Head units](flashing/head-unit.md). |
@@ -110,7 +110,7 @@ described on the page for that unit.
 | **EDC15** | K-line | Whole flash (512 KB or 1 MB, detected); EEPROM; flash + EEPROM | Changed sectors; EEPROM; flash + EEPROM; boot mode | [EDC15](flashing/edc15.md) |
 | **Climatronic** | CAN | No (it cannot be read over OBD) | The Climatronic set in the active tab, or a `.sgo` / `.hvac` file | [Other units](flashing/other-units.md#climatronic) |
 | **Cluster** | CAN | Experimental flash dump | No | [Other units](flashing/other-units.md#cluster-can) |
-| **Cluster (VDO K-line)** | K-line | 2 KB EEPROM | The whole 2 KB EEPROM, read back and verified (no automatic backup) | [Other units](flashing/other-units.md#cluster-vdo-k-line) |
+| **Cluster (VDO K-line)** | K-line | The EEPROM (512 bytes to 2 KB) | The cluster's whole EEPROM; reading it back to verify is optional (no automatic backup) | [Other units](flashing/other-units.md#cluster-vdo-k-line) |
 | **ABS** | CAN | Flash dump | No | [Other units](flashing/other-units.md#abs) |
 | **ZF6HP** | CAN (TP 2.0 or UDS, picked for you) | Calibration window (6HP19 / 6HP26); calibration (6HP28) | Calibration areas (6HP19 / 6HP26); calibration, or program + calibration (6HP28) | [Transmissions](flashing/transmissions.md#zf6hp) |
 | **Aisin TRx** | CAN, or K-line | Whole flash (1 MB over CAN, 512 KB over K-line) | No (disabled in this version) | [Transmissions](flashing/transmissions.md#aisin-trx) |

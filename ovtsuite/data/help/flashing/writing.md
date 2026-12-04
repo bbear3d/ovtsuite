@@ -65,7 +65,7 @@ skipped; only the parts that differ are erased and written.
 | **EDC15** | The 11 flash sectors | A checksum of each sector, computed by the loader in the ECU |
 | **ZF6HP** — 6HP19 / 6HP26 (TP 2.0) | The two calibration areas | The TCU's own checksum routine over each area |
 | **ZF6HP** — 6HP28 (UDS) | The calibration block, and the program blocks when the file carries a full valid program set | None: every block is written (the TCU only checks a block after it is written) |
-| **Cluster (VDO K-line)** | All 128 EEPROM blocks of 16 bytes | None: nothing is read from the cluster first, and every block is written |
+| **Cluster (VDO K-line)** | Every 16-byte block of the cluster's EEPROM (128 for 2 KB) | None: every block is written |
 | **EDC15 EEPROM** | Bytes | The ECU's EEPROM is compared first |
 
 If nothing differs, the write ends without erasing anything (for example
@@ -85,8 +85,9 @@ After each part is written, the unit is asked to check it again:
 - **EDC16** and **ZF6HP** (6HP19, 6HP26 and 6HP28) — the unit's checksum routine over
   the block or area just written.
 - **EDC15** — the sectors are verified after programming.
-- **EDC15 EEPROM** and the **VDO cluster** — what was written is read back
-  and compared.
+- **EDC15 EEPROM** — what was written is read back and compared.
+- **VDO cluster** — with **Verify the cluster write by reading it back** on in
+  **Advanced** (off by default), every block is read back and compared.
 
 > **EDC16:** if the ECU rejects or does not confirm the check after a block,
 > the flasher logs a warning in the status line (*post-write checksum
@@ -110,7 +111,7 @@ The flasher refuses, before connecting, a file that cannot be right:
 | **ZF6HP** — 6HP19 / 6HP26 (TP 2.0) | The file is smaller than 1 MB. |
 | **ZF6HP** — 6HP28 (UDS) | The file is neither a full 2 MB image nor a 512 KB calibration. |
 | **Climatronic** | The file is not a `.sgo` / `.hvac` the flasher can parse, or it carries no flash loader (a raw `.bin` does not). |
-| **Cluster (VDO K-line)** | The open file is not a recognised VDO Mk4 cluster EEPROM layout. It is not compared with the cluster: a file of another layout, or from another car, is not caught. |
+| **Cluster (VDO K-line)** | The open file is not a recognised VDO cluster EEPROM. Once connected, a file longer than the cluster's EEPROM is refused too, and another kind of cluster's file asks first. A file from another car is not caught. |
 
 None of these checks prove the file was made for this exact unit — see
 [Before you start](before-you-start.md).

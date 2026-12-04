@@ -110,9 +110,9 @@ def cmd_identify(args):
         _head = _fh.read(0x30)
     from . import container as _cont
     if (_cont.is_container(_head, "vdo")
-            or (_os.path.getsize(args.binary) == _vdo.EEPROM_SIZE
+            or (_os.path.getsize(args.binary) in _vdo.SIZES
                 and _vdo.detect(open(args.binary, "rb").read()))):
-        # VDO instrument cluster EEPROM (.vdo or a raw 2 KB dump)
+        # VDO instrument cluster EEPROM (.vdo or a raw dump)
         from .session import TunerSession
         from .vdo.session_vdo import summary
         s = TunerSession(args.binary)
@@ -1908,7 +1908,7 @@ def main(argv=None):
     s = sub.add_parser("logtune", help="analyse EDC16 data logs and plan tune corrections",
                        parents=[_common])
     s.add_argument("binary")
-    s.add_argument("logs", nargs="*", help="data logs (KWHack or VCDS CSV layout)")
+    s.add_argument("logs", nargs="*", help="data logs (native or VCDS CSV layout)")
     s.add_argument("--baseline", nargs="*", help="earlier logs to compare cruise consumption against")
     s.add_argument("--presets", action="store_true",
                    help="list the logging presets (measuring blocks) for this calibration")

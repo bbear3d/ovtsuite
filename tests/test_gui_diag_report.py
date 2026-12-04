@@ -158,7 +158,7 @@ def test_cards_without_comparison_and_zero_faults(app):
 # ----------------------------------------------------------------- the table
 def test_rows_fault_cards_and_changes(app):
     from ovtsuite.diag.gui_report_page import C_CHANGE, C_CODING, C_MODULE, C_PART, C_STATUS, KIND_ROLE
-    from ovtsuite.gui_cellmarks import diff_colors
+    from ovtsuite import gui_cellmarks as CM
     veh, now, old, jr = _scans()
     w = _page(app)
     _show(app, w, veh, now, old, jr)
@@ -185,13 +185,10 @@ def test_rows_fault_cards_and_changes(app):
     assert _change_item(w, "09").text() == "coding 0000070 -> 0000072"
     assert _change_item(w, "25").text() == "no longer answers"
     assert _change_item(w, "08").text() == "\u2014"
-    bg, fg = diff_colors()
-    for a in ("01", "02", "09", "25"):                   # changed: DIFF_BG, dark text
-        it = _change_item(w, a)
-        assert it.background().color() == bg
-        assert it.foreground().color() == fg
-    for a in ("03", "08", "36"):                         # unchanged: not orange
-        assert _change_item(w, a).background().color() != bg
+    for a in ("01", "02", "09", "25"):                   # changed: the orange outline (the suite's standard)
+        assert _change_item(w, a).data(CM.OUTLINE_ROLE) is True
+    for a in ("03", "08", "36"):                         # unchanged: no outline
+        assert not _change_item(w, a).data(CM.OUTLINE_ROLE)
     # the header names the compared scan
     assert tb.horizontalHeaderItem(C_CHANGE).text() == "CHANGE SINCE 2026-09-14"
     # the journal since the compared scan

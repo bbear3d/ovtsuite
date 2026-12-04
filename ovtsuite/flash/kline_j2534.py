@@ -14,12 +14,12 @@ Two init modes (``fast_init``):
   * FAST (default) -- ISO 14230 StartCommunication (service 0x81) over an
     ISO14230 channel; hardware fast-init pulse.
   * SLOW -- 5-baud slow init over an **ISO9141** channel with the KWP byte-timing
-    ODIS uses (address 0x01 -> keybytes EF 8F on the P475).  Confirmed possible
-    over J2534 from an ODIS K-line capture (2026-09-24); the whole flash then runs
-    on that ISO9141 channel.  Selected by constructing with ``fast_init=False``
-    (or via edc16._connect_slow, which sets ``_fast=False``).
+    a widely-used vendor tool uses (address 0x01 -> keybytes EF 8F on the P475).
+    Confirmed possible over J2534 from a K-line capture of that timing; the
+    whole flash then runs on that ISO9141 channel.  Selected by constructing
+    with ``fast_init=False`` (or via edc16._connect_slow, which sets ``_fast=False``).
 
-Verified against the real MPPS K-line captures (Reference/Logs/mpps-can-k-*.log):
+Verified against real third-party-flasher K-line captures (private reference data):
 ``81 10 F1 81`` -> ``83 F1 10 C1 EF 8F`` (fast init, keyword EF 8F), then idents,
 ``27 03/04`` security, ``10 86 <speed>`` session with a baud switch, then the
 transfer at the higher baud.
@@ -52,7 +52,7 @@ except Exception:                                   # pragma: no cover
         return (b | 0x80) if parity else (b & 0x7F)
 
 # ISO 14230 StartCommunication request (fmt 0x81, tgt 0x10 engine, src 0xF1
-# tester, service 0x81) + checksum -- what MPPS sends for fast init.
+# tester, service 0x81) + checksum -- what other flashers send for fast init.
 START_COMM = bytes([0x81, 0x10, 0xF1, 0x81])
 
 #: On a bench EDC16 that has heard another unit's 5-baud init (a VDO cluster on
@@ -70,11 +70,12 @@ FAST_TO_SLOW_QUIET_S = 1.0
 #: init after 6 s of silence answered first time.
 INIT_RETRY_QUIET_S = 6.0
 
-# 5-baud slow-init address for VAG EDC16 K-line (ODIS: address 0x01 -> EF 8F).
+# 5-baud slow-init address for VAG EDC16 K-line (address 0x01 -> EF 8F).
 SLOW_INIT_ADDR = 0x01
 
-# KWP byte-timing ODIS sets on the ISO9141 channel before FIVE_BAUD_INIT, from
-# the P475 K-line capture (config IDs 0x03, 0x0C, 0x0E-0x11, 0x13-0x15, 0x21).
+# KWP byte-timing a widely-used vendor tool sets on the ISO9141 channel before
+# FIVE_BAUD_INIT, from a P475 K-line capture (config IDs 0x03, 0x0C, 0x0E-0x11,
+# 0x13-0x15, 0x21).
 # Names are the J2534-1 v04.04 ones; the logging shim used to print 0x0E-0x26
 # one name too early (0x0E as "W0", 0x21 as "DATA_BITS" ...), which is how an
 # earlier version came to send DATA_BITS (0x20) = 1 -- one UART data bit, and
@@ -96,8 +97,8 @@ _SLOW_INIT_CONFIG = {
 # A J2534 device clocks the K-line UART from its OWN base clock via an integer/
 # fractional divisor, so it can only produce a fixed grid of actual rates.  The
 # ECU's High rate (speed byte 0xA7) is ~244898 -- which is 3_000_000/12.25, an
-# EXACT FTDI sub-integer divisor, so an FTDI-based interface (what MPPS/KWHack use)
-# hits it dead-on.  A device whose grid has no point inside the ECU's ~2% UART
+# EXACT FTDI sub-integer divisor, so an FTDI-based interface (as other
+# flashers use) hits it dead-on.  A device whose grid has no point inside the ECU's ~2% UART
 # window can't talk at High no matter what baud we REQUEST: it snaps the request to
 # its nearest divisor.  On a Scanmatik 2 Pro that snap lands just outside the
 # window -- 244898/240000/250000 went silent, and a requested 245000 (only 0.04%
@@ -114,7 +115,7 @@ _SLOW_INIT_CONFIG = {
 # needs a FRESH fast init per candidate (a wrong rate corrupts a live session);
 # edc16._establish_session drives that loop.
 J2534_HIGH_BAUD_CANDIDATES = [
-    244898,                     # exact FTDI/KWHack rate (3e6/12.25); FTDI devices hit it
+    244898,                     # exact FTDI rate (3e6/12.25); FTDI devices hit it
     245000,                     # round; closest the SM2 Pro got (bit-corrupt = tolerance edge)
     244800, 245200,             # near neighbours for a slightly-offset grid
     244000, 246000,             # coarser round targets another device may snap onto cleanly
@@ -202,6 +203,11 @@ class J2534KLine:
     ISO 14230 channel, connecting with hardware fast init."""
 
     is_kline = True
+    #: raw key bytes (``kb1, kb2``) of the last init and, after a fast init, the
+    #: StartCommunication reply header ``(format, target, source)`` -- additive,
+    #: read by nothing in the flash or logger paths (see transport.KLine)
+    last_keybytes = None
+    last_start_reply = None
 
     def __init__(self, dev, baud: int = 10400, log=None, fast_init: bool = True,
                  allow_slow_fallback: bool = True, on_trace=None):
@@ -291,9 +297,10 @@ class J2534KLine:
             self._ch = None
         if self._ch is None:
             self._connect_channel()
-        # StartCommunication targets the KWP controller address 0x10 (as MPPS
-        # does: 81 10 F1 81), NOT the 5-baud init address (0x01) -- using 0x01
-        # here made the ECU never answer (the fast init "failed").
+        # StartCommunication targets the KWP controller address 0x10 (as
+        # other flashers' 81 10 F1 81 does), NOT the 5-baud init address
+        # (0x01) -- using 0x01 here made the ECU never answer (the fast init
+        # "failed").
         start = bytes([0x81, self.fast_target, 0xF1, 0x81])     # START_COMM, any target
         req = start + bytes([_cks(start)])
         last = None
@@ -313,6 +320,7 @@ class J2534KLine:
                     resp = self._ch.five_baud_init(kline_address)
                     self._log("J2534 K-line 5-baud init -> %s" % (bytes(resp).hex() or "(no data)"))
                     return self._finish_slow_init(bytes(resp))
+                self._note_fast_reply(bytes(resp))
                 return _version_from_keyword(bytes(resp))
             except Exception as ex:                             # noqa: BLE001
                 last = ex
@@ -363,6 +371,27 @@ class J2534KLine:
                 return
             time.sleep(min(0.05, left))
 
+    def _note_fast_reply(self, resp: bytes):
+        """Keep the key bytes and the reply header of a fast init (read only)."""
+        self.last_keybytes = self.last_start_reply = None
+        try:
+            from .transport import parse_start_reply
+            if 0xC1 in resp:
+                idx = resp.index(0xC1)
+                if len(resp) >= idx + 3:
+                    self.last_keybytes = bytes(resp[idx + 1:idx + 3])
+                self.last_start_reply = parse_start_reply(resp, idx)
+            elif len(resp) >= 2:
+                self.last_keybytes = bytes(resp[-2:])
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _note_slow_reply(self, resp: bytes):
+        self.last_keybytes = self.last_start_reply = None
+        first = 1 if len(resp) >= 3 and resp[0] == 0x55 else 0
+        if len(resp) - first >= 2:
+            self.last_keybytes = bytes(resp[first:first + 2])
+
     def _finish_slow_init(self, resp: bytes) -> int:
         """Pick up the cluster's first ident-block byte for a KW1281 reply
         (version 1281).
@@ -390,6 +419,7 @@ class J2534KLine:
         echo of what five_baud_init() already handed back is discarded, for
         the whole probe, not just its first poll -- anything else found
         stays and ends the probe."""
+        self._note_slow_reply(bytes(resp))
         version = _version_from_keybytes(resp)
         if version == 1281:
             kw2 = _kw2_from_keybytes(resp)
