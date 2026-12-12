@@ -205,9 +205,13 @@ class MockC5Link:
             return [self.NAK]
         if t == vc.C5_READ:
             n, a = b[1], (b[2] << 8) | b[3]
+            if n < 2:
+                return [0x15, 0x12]        # a real cluster refuses a 1-byte read
             return [vc.C5_READ] + list(self.eeprom[a:a + n])
         if t == vc.C5_WRITE:
             n, a = b[1], (b[2] << 8) | b[3]
+            if n < 2:
+                return [0x15, 0x12]        # ... and a 1-byte write
             self.eeprom[a:a + n] = bytes(b[4:4 + n])
             return [vc.C5_ACK]
         return [self.NAK]

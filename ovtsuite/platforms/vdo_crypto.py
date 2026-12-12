@@ -368,6 +368,59 @@ def leak_plain_values(k: int) -> Dict[int, int]:
     return {i: 0xFFFF ^ i ^ k for i in _LEAK_WORDS}
 
 
+# ------------------------------------------------- one cluster's data, another's
+#: Cable bytes that are erased (``0xFF``) on the chip of every genuine
+#: cluster, besides the four leak words. Over OBD they read as ``0xFF``
+#: crossed with the cluster's own key, like the leak words, so one cluster's
+#: values written to another put non-``0xFF`` bytes on its chip.
+ERASED_BYTES = (0x01F, 0x106, 0x1D3, 0x725, 0x7E8)
+#: Erased on most clusters, not all: the last byte of each of the three
+#: copies of the immobilizer data at cable ``0x790``.
+MOSTLY_ERASED_BYTES = (0x797, 0x79F, 0x7A7)
+#: ``(address, length)`` of what belongs to the cluster's firmware rather
+#: than the car: the table at cable ``0x32A`` (addresses in the cluster's
+#: own firmware, so it differs between firmware generations) and the byte at
+#: ``0x022`` that goes with it. A cluster given another generation's copy
+#: loses its driver display and most warning lights; its own copy restores
+#: them. A cross-cluster write keeps the target's.
+FIRMWARE_RANGES = ((0x022, 1), (0x32A, 0x64))
+
+
+def erased_plain_byte(addr: int, k: int) -> int:
+    """What cable byte ``addr`` reads as over OBD, on a cluster with key ``k``,
+    where its chip holds ``0xFF``."""
+    w = 0xFFFF ^ (addr // 2) ^ k
+    return (w & 0xFF) if addr & 1 else (w >> 8)
+
+
+def firmware_bytes(plain: bytes) -> Dict[int, bytes]:
+    """The :data:`FIRMWARE_RANGES` of a plain/cable-order image."""
+    return {a: bytes(plain[a:a + n]) for a, n in FIRMWARE_RANGES}
+
+
+def match_to_cluster(plain: bytes, k: int,
+                     firmware: Optional[Dict[int, bytes]] = None) -> bytes:
+    """``plain`` (a plain/cable-order image, maybe of another cluster) made
+    fit for the cluster with key ``k``: the four leak words set for ``k``,
+    every byte the source's own chip held erased (:data:`ERASED_BYTES`,
+    :data:`MOSTLY_ERASED_BYTES`, told by their value under the source's key)
+    erased again for ``k``, and the target's own ``firmware`` bytes
+    (:func:`firmware_bytes` of its read) put back. Everything else -- the
+    car's configuration, the immobilizer, the odometer -- stays the
+    source's."""
+    out = bytearray(plain)
+    src = leak_key(bytes(plain))
+    if src is not None:
+        for a in ERASED_BYTES + MOSTLY_ERASED_BYTES:
+            if out[a] == erased_plain_byte(a, src):
+                out[a] = erased_plain_byte(a, k)
+    for i, v in leak_plain_values(k).items():
+        out[2 * i:2 * i + 2] = v.to_bytes(2, "big")
+    for a, b in (firmware or {}).items():
+        out[a:a + len(b)] = b
+    return bytes(out)
+
+
 # -------------------------------------------------------------- key over OBD
 def leak_key_from_words(values: Dict[int, int]) -> Optional[int]:
     """Like :func:`leak_key`, from a few individual word reads --
@@ -462,4 +515,6 @@ __all__ = [
     "decode_odometer_block", "odometer_km", "odometer_consistent",
     "odometer_block_for_km", "leak_key", "leak_key_from_words",
     "leak_plain_values", "recover_mask", "is_encrypted_chip",
+    "ERASED_BYTES", "MOSTLY_ERASED_BYTES", "FIRMWARE_RANGES",
+    "erased_plain_byte", "firmware_bytes", "match_to_cluster",
 ]

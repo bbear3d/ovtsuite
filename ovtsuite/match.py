@@ -402,7 +402,8 @@ def match(kb: Kb, tgtdata: bytes, region: tuple, progress=None) -> MatchResult:
                 tab = kb_by_name.get(a.name)
                 fp = fps.get(a.name)
                 if tab is not None and 0 <= want < len(tgtdata):
-                    if (fp and bytes(tgtdata[want:want + len(fp)]) == fp)                             or _dims_ok(tab, want):
+                    if (fp and bytes(tgtdata[want:want + len(fp)]) == fp) \
+                            or _dims_ok(tab, want):
                         repaired.append(Anchor(a.ref_addr, want, a.name))
                         continue
         repaired.append(a)

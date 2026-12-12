@@ -77,7 +77,8 @@ class SmoothProgressBar(QtWidgets.QProgressBar):
             % (edge, base, text, fill))
 
     def changeEvent(self, ev):
-        if ev.type() == QtCore.QEvent.Type.PaletteChange and                 not getattr(self, "_in_sheet", False):
+        if ev.type() == QtCore.QEvent.Type.PaletteChange and \
+                not getattr(self, "_in_sheet", False):
             self._in_sheet = True           # (the sheet changes the palette)
             try:
                 self._sheet()

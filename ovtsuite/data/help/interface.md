@@ -260,7 +260,7 @@ module's tabs (and only while the module is installed).
 | **End of injection...** | | [End of injection](tools/end-of-injection.md) (EDC15P / EDC16 unit-injector engines) |
 | **Injector setup...** | | [Injector setup (unit injectors)](tools/injector-setup-pd.md) (EDC15P / EDC16 unit-injector engines); on a VE pump file, the EDC15 module's pump tool |
 | **Dyno chart...** | | [Dyno chart](tools/dyno.md) (EDC15 / EDC16) |
-| **Feature switches...** | | [Feature switches](tools/feature-switches.md) (EDC15 / EDC16) |
+| **Function switches...** | | [Function switches](tools/function-switches.md) (EDC15 / EDC16) |
 | **Injector setup...** | | [Injector setup](modules/edc15/injector-setup.md) (EDC15 VE pump engines) |
 | **Shift map editor...** | | [Shift map and lock-up editors](tools/shift-editor.md) (ZF 6HP / ZF 8HP) |
 | **Lock-up (TCC) editor...** | | [Shift map and lock-up editors](tools/shift-editor.md) (ZF 6HP / ZF 8HP) |

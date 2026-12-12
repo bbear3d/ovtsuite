@@ -85,8 +85,9 @@ need. Tick **Disable Fast Init** to use the 5-baud slow init instead.
 
 - **EDC15** always uses slow init, on any cable, so the box is not shown for
   it.
-- On a J2534 device fast init is done by the device itself, so the box is
-  unticked and greyed out.
+- On a J2534 device fast init is done by the device itself. Tick the box if
+  its fast init gets no answer, to skip the failed attempts and go straight to
+  the slow init.
 
 ## What is remembered
 

@@ -96,6 +96,22 @@ def load_size(settings_key: str) -> Optional[QtCore.QSize]:
     return QtCore.QSize(w, h) if w > 0 and h > 0 else None
 
 
+def fit_to_screen(widget, size: QtCore.QSize, share: float = 0.92) -> QtCore.QSize:
+    """``size`` held to ``share`` of the screen's usable area, so a remembered
+    size from a larger screen (or one that grew by mistake) never opens a
+    dialog wider or taller than the screen. Not below what the contents need
+    (Qt keeps that minimum anyway)."""
+    try:
+        scr = widget.screen() or QtGui.QGuiApplication.primaryScreen()
+        avail = scr.availableGeometry()
+    except Exception:                        # noqa: BLE001 - a convenience only
+        return size
+    need = widget.minimumSizeHint()
+    return QtCore.QSize(
+        max(min(size.width(), int(avail.width() * share)), need.width()),
+        max(min(size.height(), int(avail.height() * share)), need.height()))
+
+
 def save_size(settings_key: str, size: QtCore.QSize) -> None:
     try:
         from .. import branding

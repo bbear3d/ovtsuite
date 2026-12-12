@@ -1095,7 +1095,7 @@ class Zf6hpUdsReader:
         self._stage("Read security unlocked (seed %s -> key %s)." % (seed.hex(), key.hex()))
 
     def _functional_wake(self):
-        """Open the gateway's diagnostic routing the way ODIS does, BEFORE
+        """Open the gateway's diagnostic routing the way the vendor tool does, BEFORE
         addressing the TCU physically: a functional (0x7DF) broadcast
         testerPresent then default-session. Many VAG gateways will not route a
         physical 0x7E1 request to a sub-module until a functional diagnostic
@@ -1127,7 +1127,7 @@ class Zf6hpUdsReader:
         return replies
 
     def _connect(self):
-        """Bring the diagnostic link up the way ODIS does: first a FUNCTIONAL
+        """Bring the diagnostic link up the way the vendor tool does: first a FUNCTIONAL
         (0x7DF) wake so the gateway opens its routing to the TCU, then the
         physical default session on 0x7E1, retried a few times patiently. A
         bench tool that fires 0x7E1 straight at a cold bus gets no answer
@@ -1474,7 +1474,7 @@ class Zf6hpUdsWriter:
     anyway (never skipped on doubt)."""
 
     FINGERPRINT_DID = 0xF15A
-    # The ODIS fingerprint bytes captured on the bench (2E F1 5A 00..00 AA AA AA).
+    # The vendor tool's fingerprint bytes captured on the bench (2E F1 5A 00..00 AA AA AA).
     DEFAULT_FINGERPRINT = bytes.fromhex("000000000000aaaaaa")
     # Platform hooks (the 6HP28 defaults). ovtsuite.flash.zf8hp_uds subclasses
     # this writer and swaps these three for the ZF 8HP's dfi 0x22, its

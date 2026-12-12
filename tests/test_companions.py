@@ -153,6 +153,7 @@ def test_every_mpc_form_is_recognised_and_written_back_the_same():
     plain = mpc_image()
     forms = {
         "plain81000": plain,
+        "plain80200": mpc_image(size=0x80200),
         "plain80100": mpc_image(size=0x80100),
         "plain80000": mpc_image(size=0x80000),
         "encoded": mpc.encode(plain, b"\xa6\xb3\xbf\xc7"),
@@ -171,6 +172,7 @@ def test_an_mpc_converts_between_its_forms():
     from ovtsuite.platforms import edc16 as e16
     small = mpc_image(size=0x80000)
     assert e16.mpc_as(small, "plain81000") == small + b"\xFF" * 0x1000
+    assert e16.mpc_as(small, "plain80200") == small + b"\xFF" * 0x200
     assert e16.mpc_as(small, "plain80100") == small + b"\xFF" * 0x100
     big = mpc_image()
     assert e16.mpc_as(big, "plain80000") == big[:0x80000]
@@ -248,3 +250,19 @@ def test_a_compressed_mpc_opens_decoded_and_saves_back_compressed(tmp_path):
     out = tmp_path / "again.mpc"
     s.save(str(out))
     assert out.read_bytes() == raw
+
+
+def test_a_read_with_an_mpc_stores_the_mpc_once():
+    """Read full hands over a container with the flash and the MPC: the MPC is
+    a companion set from the start, not also a member of the flash's root."""
+    from ovtsuite import edc16_container as ec
+    c = ec.Edc16Container()
+    c.add(ec.BLOCK_EXTERNAL, flash16())
+    c.add(ec.BLOCK_MPC, mpc_image())
+    p = Project("x")
+    s = imp.import_bytes(p, c.to_bytes(), "edc16-full-1")
+    assert [m.role for m in s.members] == ["flash"]
+    assert len(s.checkpoints) == 1                    # no "Moved to" version
+    assert co.injected(p, s.id) == {"mpc": mpc_image()}
+    mpcs = [x for x in p.sets if x.platform == "edc16mpc"]
+    assert len(mpcs) == 1 and len(mpcs[0].checkpoints) == 1

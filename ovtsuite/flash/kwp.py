@@ -467,21 +467,24 @@ class Kwp2000:
 
     def _emit(self, frame):
         """Write one frame byte by byte with the P4 gaps; True when the host
-        stalled between two of its bytes (the ECU may have dropped it)."""
+        stalled between two of its bytes (the ECU may have dropped it).
+        ``last_byte_gap`` keeps the longest time between two of its bytes
+        going out, for diagnostics."""
         last = time.perf_counter()
-        stalled = False
+        longest = 0.0
         for b in frame[:-1]:
             self.k.write_byte(b)
             _gap(self.P4)
             now = time.perf_counter()
-            stalled = stalled or now - last > STALL_S
+            longest = max(longest, now - last)
             last = now
         # the last byte's own echo wait is not a gap in the frame: the ECU
         # already has all of it (and may have acted on it) -- only the gap
         # BEFORE that byte counts
-        stalled = stalled or time.perf_counter() - last > STALL_S
+        longest = max(longest, time.perf_counter() - last)
+        self.last_byte_gap = longest
         self.k.write_byte(frame[-1])
-        return stalled
+        return longest > STALL_S
 
     def _dropped(self, msg, service):
         """Does this answer to a request sent with a stall show the ECU did
@@ -594,6 +597,42 @@ BLOCK_LEAD = 0.025
 #: (SAE J2818 allows 1-50 ms) and no block lead-in -- the 25 ms lead is for
 #: one picky cluster (4D0919035AJ); engine ECUs do not need it.
 R6_FAST = 0.001
+#: how many times one block may be read again from where the module started it over
+RESTARTS_MAX = 3
+#: a byte sent this many times later than the session's usual pace (and not
+#: less than LATE_MIN_S) is taken as a stall that made the module drop the block
+LATE_FACTOR = 4.0
+LATE_MIN_S = 0.04
+#: how many times a block is sent again, after the line has been quiet that long.
+#: Short on purpose: a VDO cluster ends its session after about a second without
+#: a block, and the wait for the complement that never came counts too.
+LATE_RESENDS = 2
+LATE_QUIET_S = 0.2
+#: the wait for a complement while a block is sent with the late-byte guard on
+#: (a module answers a byte within a few milliseconds)
+COMPLEMENT_WAIT_S = 0.25
+
+
+class KLineFraming(KLineError):
+    """A KW1281 block that does not frame: a wrong counter or block end."""
+
+
+def _restart_index(hist, start, expected):
+    """Where in ``hist`` (``[byte, answered]`` pairs, ``start`` being where the
+    block was taken to begin) the module started its block again: the last
+    place the length byte shows up once more, followed by the counter the
+    block carries or not yet read (a byte the module resent that is the last
+    one read). None when it does not look like a restart."""
+    if len(hist) - start < 2:
+        return None
+    first = hist[start][0]
+    counter = expected
+    if counter is None:
+        counter = hist[start + 1][0]
+    for j in range(len(hist) - 1, start, -1):
+        if hist[j][0] == first and (j == len(hist) - 1 or hist[j + 1][0] == counter):
+            return j
+    return None
 
 
 class Kw1281:
@@ -613,6 +652,18 @@ class Kw1281:
         #: trims the inter-byte and block lead-in delays
         #: (always on for live data)
         self.fast = bool(fast)
+        #: blocks the module started over because a complement came late
+        #: (see :meth:`receive_block`)
+        self.restarts = 0
+        #: blocks sent again because a byte went out late (see :meth:`send_block`)
+        self.late_sends = 0
+        self._cycle = None              # the usual time between two bytes sent
+
+    def _note(self, msg):
+        try:
+            self._log(msg)
+        except Exception:
+            pass
 
     @property
     def _r6(self):
@@ -639,18 +690,89 @@ class Kw1281:
 
     # ---- blocks ----
     def send_block(self, payload):
+        """Send one block, each byte answered by the module with its
+        complement.
+
+        A byte that goes out late (a stall of the host or its USB path; the
+        module gives a byte about 50 ms more than its normal pace) makes the
+        module drop the block: what follows it reads as the start of another,
+        and the answer is nothing, a wrong block or, worse, the answer to a
+        different request. Every byte's gap to the one before is therefore
+        held against this session's own pace (:attr:`_cycle`); one that is
+        several times it ends the block here, the line goes quiet for the
+        module to give up what it has, and the whole block is sent again
+        with the same counter -- safe because a block the module did not
+        receive to its end is never carried out. A complement that does
+        not match, the same thing seen from the other side, is treated
+        likewise. :attr:`late_sends` counts them."""
+        payload = bytearray(payload)
         if not self.fast:
             time.sleep(BLOCK_LEAD)
-        block = bytearray([len(payload) + 2, self._counter & 0xFF]) + bytearray(payload)
-        self._counter = (self._counter + 1) & 0xFF
+        counter = self._counter
+        for attempt in range(LATE_RESENDS + 1):
+            guard = attempt < LATE_RESENDS
+            block = bytearray([len(payload) + 2, counter & 0xFF]) + payload
+            why = self._send_once(block, guard)
+            if why is None:
+                break
+            self.late_sends += 1
+            self._note("KW1281: block 0x%02X did not go out in step (%s); sending it again"
+                       % (payload[0] if payload else 0, why))
+            time.sleep(LATE_QUIET_S)
+            self.k.clear_rx()
+        self._counter = (counter + 1) & 0xFF
+
+    def _send_once(self, block, guard):
+        """The bytes of ``block``, then its end. With ``guard``, why the block
+        was given up (a byte late, a complement missing or wrong) -- its end is
+        then not sent -- and None when it went out."""
         r6 = self._r6
         _pause(r6)
         put = _write_then_read(self.k)
-        for b in block:
-            put(bytes([b]))                             # with its complement's read
-            self.k.read_complement(b)
-            _pause(r6)
+        last = time.monotonic()
+        first = True
+        # a module that dropped the block does not answer its next byte: with the
+        # link's own wait (8 s) that would be a long time to find out
+        wait = getattr(self.k, "read_timeout", None) if guard else None
+        if isinstance(wait, (int, float)) and wait > COMPLEMENT_WAIT_S:
+            self.k.read_timeout = COMPLEMENT_WAIT_S
+        else:
+            wait = None
+        try:
+            for b in block:
+                put(bytes([b]))                         # with its complement's read
+                self.k.read_complement(b)
+                now = time.monotonic()
+                if not first and guard and self._is_late(now - last):
+                    return "a byte went out late"
+                if not first:
+                    self._learn_cycle(now - last)
+                first = False
+                last = now
+                _pause(r6)
+            if guard and self._is_late(time.monotonic() - last - r6):
+                return "a byte went out late"
+        except LinkStopped:
+            raise
+        except KLineError as ex:
+            if not guard:
+                raise
+            return str(ex)
+        finally:
+            if wait is not None:
+                self.k.read_timeout = wait
         self.k.write_byte(0x03)                         # block end, not ACKed
+        return None
+
+    def _is_late(self, gap):
+        c = self._cycle
+        return c is not None and gap > max(LATE_MIN_S, LATE_FACTOR * c)
+
+    def _learn_cycle(self, gap):
+        """The pace of this session's bytes: a running average, one gap
+        counting for at most twice it, so a stall cannot move it far."""
+        c = self._cycle
+        self._cycle = gap if c is None else 0.9 * c + 0.1 * min(gap, 2 * c)
 
     def _receive_blocks(self):
         blocks = []
@@ -683,19 +805,75 @@ class Kw1281:
         return b
 
     def receive_block(self):
-        length = self._read_and_ack_first()
-        counter = self._read_and_ack()
+        """One block from the module, each byte but the last answered with its
+        complement.
+
+        A complement that reaches the module late (about 50 ms: a stall of
+        the host or its USB path, which a K-line interface behind a busy
+        USB stack does have now and then) makes the module drop the byte it
+        was on and send the block again from its length byte, waiting for the
+        complement of each in turn. Read as one block, the bytes then fail the
+        framing checks (a block end that is not 0x03, a wrong counter) and the
+        session used to end there. The bytes read so far are therefore kept;
+        when the block does not frame, the last place a block starts again
+        (the length byte followed by this block's counter) is looked for and
+        the block read from there, the bytes already read standing for what
+        the module resent -- the one it was waiting on gets its complement at
+        once. :attr:`restarts` counts these."""
+        expected = self._counter
+        hist: List[list] = []                  # [byte, answered] in the order read
+        start = 0
+        for _ in range(RESTARTS_MAX + 1):
+            try:
+                return self._read_block(hist, start, expected)
+            except KLineFraming as ex:
+                self._counter = expected
+                j = _restart_index(hist, start, expected)
+                if j is None or j == start:
+                    raise
+                self.restarts += 1
+                self._note("KW1281: the module started its block again at byte %d of %d read "
+                           "(%s); reading it from there" % (j, len(hist), ex))
+                start = j
+        raise KLineFraming("KW1281: the module kept restarting its block")
+
+    def _read_block(self, hist, start, expected):
+        pos = start
+
+        def take(answer=True):
+            nonlocal pos
+            if pos < len(hist):                  # read before, in the attempt that did not frame
+                item = hist[pos]
+                pos += 1
+                if answer and not item[1]:       # taken for the end of the block then: it was not answered
+                    _pause(self._r6)
+                    _write_then_read(self.k)(bytes([(~item[0]) & 0xFF]))
+                    item[1] = True
+                return item[0]
+            if answer and not hist:              # the first byte of a block: the sync-aware read
+                b = self._read_and_ack_first()
+            elif answer:
+                b = self._read_and_ack()
+            else:
+                b = self.k.read_byte()
+            hist.append([b, answer])
+            pos += 1
+            return b
+
+        self._counter = expected
+        length = take()
+        counter = take()
         if self._counter is None:
             self._counter = counter
         elif counter != self._counter:
-            raise KLineError("KW1281: block counter 0x%02X, expected 0x%02X"
-                             % (counter, self._counter))
+            raise KLineFraming("KW1281: block counter 0x%02X, expected 0x%02X"
+                               % (counter, self._counter))
         self._counter = (self._counter + 1) & 0xFF
-        title = self._read_and_ack()
+        title = take()
         data = bytearray()
         for _ in range(max(0, length - 3)):
-            data.append(self._read_and_ack())
-        end = self.k.read_byte()
+            data.append(take())
+        end = take(False)
         if end != 0x03:
-            raise KLineError("KW1281: block end 0x%02X, expected 0x03" % end)
+            raise KLineFraming("KW1281: block end 0x%02X, expected 0x03" % end)
         return bytes([length, counter, title]) + bytes(data)

@@ -146,7 +146,10 @@ def measuring_blocks(ctx, handle, group=None, all_groups=False):
     for g in groups:
         if group is not None and g.number != int(group):
             continue
-        out.append({"group": g.number, "channels": [cat.label(c) for c in g.channels()]})
+        # the ECU sends only the cells up to the last used one: the trailing
+        # empty pad cells of a group are not channels the assistant can read
+        used = g.channels()[:g.last_used_slot + 1]
+        out.append({"group": g.number, "channels": [cat.label(c) for c in used]})
     sm = mb.summary()
     return {"groups": sm["groups"], "populated": sm["populated"], "blocks": out,
             "table": t.index.eid(groups[0].entity) if groups and groups[0].entity else ""}

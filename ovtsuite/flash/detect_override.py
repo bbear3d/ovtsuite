@@ -15,7 +15,7 @@ Flasher; off by default) the write goes ahead without those checks, per unit:
 * ZF6HP (TP 2.0): the question when the checksum layout cannot be read.
 * VDO cluster: that the file is a recognised cluster EEPROM, the
   cluster-type mismatch prompt, and the C5 key-mismatch refusal (unless
-  "Correct the key" is ticked).
+  "Convert a file from another cluster" is ticked).
 
 What stays checked, because the writer cannot work without it: file sizes
 against the flash (a whole 512 KB / 1 MB / 2 MB image, a cluster EEPROM no

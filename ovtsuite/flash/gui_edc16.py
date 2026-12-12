@@ -213,8 +213,9 @@ def _prepare_write(dlg, warn, ask):
         opts["mpc_image"] = mpc_image
     labels = ", ".join(B.get(k).label.lower() for k in B.UI_ORDER if k in sel)
     boot = ("\n\n*** BOOT BLOCK INCLUDED ***\nErases and rewrites boot "
-            "(0x10000-0x3FEFF) FIRST. HIGHEST brick risk -- a failed boot erase "
-            "needs BDM recovery." if "boot" in sel else "")
+            "(0x10000-0x3FEFF) FIRST; the boot erase also wipes the program and "
+            "calibration, so they are rewritten after it. HIGHEST brick risk -- "
+            "a failed boot erase needs BDM recovery." if "boot" in sel else "")
     skip = ("" if dlg.force_full.isChecked() else
             "\n\nEach block is pre-verified (0x31 C5) and SKIPPED if the ECU already "
             "holds it; tick Force full write to rewrite regardless.")
@@ -313,28 +314,33 @@ def _done_read(dlg, res, info):
         dlg.stage.setText("Read full complete -- nothing to save.")
         info("Read full", "Read complete; nothing to save.")
         return
-    # one line in the stage label; a box only for what the user must know
-    summary = "Read full complete -- %s." % " ".join(container.summary().split())
-    dlg.stage.setText(summary)
-    warn = ""
+    # one line in the stage label; a box only for what went wrong. A block the
+    # ECU does not have is not wrong: the label says what was read and what
+    # this ECU does not give out.
+    from . import edc16_blocks as _B
+    parts = ["Read full complete -- %s." % " ".join(container.summary().split())]
+    got = [_B.get(k).label for k in (res.get("read") or [])]
+    skipped = [_B.get(k).label for k in (res.get("unreadable") or [])]
+    if got:
+        parts.append("Read: %s." % ", ".join(got))
     bootv = res.get("boot_virtual")
-    if bootv and bootv.get("quality") != "exact":
-        warn = ("Boot: VIRTUAL %s match from %s (approximate -- correct code, "
-                "reference SW id/signature)." % (bootv.get("quality"), bootv.get("source")))
-    elif not bootv and "boot" in blocks:
-        warn = "Boot: left 0xFF (unreadable over OBD, no boot-DB match)."
+    if bootv:
+        parts.append("Boot filled from the boot database (%s match)."
+                     % bootv.get("quality"))
+    if skipped:
+        parts.append("Not on this ECU: %s." % ", ".join(skipped))
+    dlg.stage.setText(" ".join(parts))
     if res.get("padded"):
-        warn = (warn + "\n\n" if warn else "") + (
-            "%d range(s) the ECU refused were left 0xFF (see the log)."
-            % len(res["padded"]))
-    if warn:
-        QtWidgets.QMessageBox.warning(dlg, "Read full",
-                                      "Read complete, with a caveat:\n\n" + warn)
+        QtWidgets.QMessageBox.warning(
+            dlg, "Read full",
+            "Read complete, with a caveat:\n\n%d range(s) the ECU refused were "
+            "left 0xFF (see the log)." % len(res["padded"]))
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     # into a project, like every read (external + MPC as one set); the flasher
     # closes first so the prompt is not left behind it
     dlg._hand_over(dlg._read_loader(container.to_bytes(),
-                                    "edc16-full-%s" % stamp))
+                                    "edc16-full-%s" % stamp,
+                                    moved=res.get("moved")))
 
 
 def _mark(v):

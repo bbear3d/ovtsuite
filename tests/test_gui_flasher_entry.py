@@ -79,6 +79,32 @@ def test_a_k_line_only_module_beats_a_saved_can_transport(app):
     assert d._ecu() == "EDC15" and not d._is_can()
 
 
+def test_bdm_is_remembered_and_comes_back(app):
+    d = gui_flash.FlashDialog(_Window("edc16"))
+    d.transport_box.setCurrentIndex(d.transport_box.findData("bdm"))
+    assert d._transport_kind() == "bdm"
+    d.close()                                          # remembers the setup
+    again = gui_flash.FlashDialog(_Window("edc16"))
+    assert again._transport_kind() == "bdm" and again._ecu() == "EDC16"
+    no_file = gui_flash.FlashDialog(_Window(None))
+    assert no_file._transport_kind() == "bdm"
+
+
+def test_a_saved_bdm_transport_does_not_follow_a_module_without_bdm(app):
+    _saved("EDC16", transport="bdm")
+    d = gui_flash.FlashDialog(_Window("edc15"))
+    assert d._ecu() == "EDC15" and d._transport_kind() == "kline"
+
+
+def test_a_remembered_size_never_exceeds_the_screen(app):
+    from ovtsuite.flash import gui_dialogbase as base
+    base.save_size(gui_flash.FlashDialog._SIZE_KEY, QtCore.QSize(5000, 4000))
+    d = gui_flash.FlashDialog(_Window("edc16"))
+    avail = d.screen().availableGeometry()
+    assert d.width() <= max(avail.width(), d.minimumSizeHint().width())
+    assert d.height() <= max(avail.height(), d.minimumSizeHint().height())
+
+
 def test_no_open_file_uses_the_last_selection(app):
     _saved("ZF6HP", transport="can")
     d = gui_flash.FlashDialog(_Window(None))

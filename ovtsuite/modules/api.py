@@ -194,7 +194,7 @@ class ModuleSpec:
     tunerpro: Optional[str] = None
     #: ``features() -> ovtsuite.featureswitch.model.FeatureSet`` -- the
     #: functions this platform's calibration can switch as bundles, for the
-    #: base app's Feature switches window. Optional: without it the window
+    #: base app's Function switches window. Optional: without it the window
     #: is not offered.
     features: Optional[str] = None
     #: ``menu_tools() -> [MenuTool]`` -- items this module adds to the main

@@ -95,6 +95,7 @@ class _Ep:
 
 
 def _sm2_transport(ep):
+    pytest.importorskip("usb.core")      # pyusb is optional
     import usb.core
     t = S.UsbTransport.__new__(S.UsbTransport)
     t.usb = usb
@@ -103,6 +104,7 @@ def _sm2_transport(ep):
 
 
 def test_the_sm2_transport_reads_one_packet_at_a_time(monkeypatch):
+    pytest.importorskip("usb.core")      # pyusb is optional
     import usb.core
     monkeypatch.setattr(usb.core, "USBTimeoutError", TimeoutError)
     # a 128-byte reply (4 header + 124 payload): two full packets, no short one after them
@@ -121,6 +123,7 @@ def test_openport_read_still_asks_for_a_long_read():
     ep = _Ep([b"x"])
     ep.wMaxPacketSize = 64
     t = OP.UsbTransport.__new__(OP.UsbTransport)
+    pytest.importorskip("usb.core")      # pyusb is optional
     import usb.core
     t.usb, t.ep_in, t.chunk = __import__("usb"), ep, 64
     t.read(5)
@@ -220,6 +223,7 @@ class _Dev:
 
 
 def test_a_failed_claim_gives_the_kernel_driver_back_and_frees_the_device(monkeypatch):
+    pytest.importorskip("usb.core")      # pyusb is optional
     import usb.core
     import usb.util
     intf = type("I", (), {"bInterfaceNumber": 1, "bAlternateSetting": 0})()

@@ -262,7 +262,10 @@ def _gap_update(link, out):
 #: receive path is polled or slow, the spacing of the request's bytes would change the loss;
 #: if the loss stays the same at every spacing, the cause is elsewhere.  A larger P4 makes a
 #: request slower (7 bytes), so it runs only inside a burst; the run ends when the losses stop.
-P4_EXPERIMENT = True
+#: Off since 2026-12-11: once the logger stopped drawing in the middle of a request the bursts
+#: were gone, and in the one session that did start it the ECU had stopped answering altogether,
+#: so every spacing lost every request and the counts said nothing.
+P4_EXPERIMENT = False
 P4_TRIES = (None, 0.005, 0.010, 0.0005)
 P4_BLOCK = 40
 P4_START_LOST = 8        # of the last P3_BURST_WINDOW requests
@@ -351,10 +354,12 @@ def _fast_cmd(link, kwp, sub, params, fast_baud, window=0.5, send_baud=10400,
         time.sleep(p3_saved)                      # first request after another service
     t_req = time.perf_counter()                   # (the diagnostics time send + reply)
     kwp.P3 = 0.0
+    kwp.last_byte_gap = None
     try:
         kwp.send(SVC_START_DIAG, bytes([sub, s0bg]) + bytes(params))
     finally:
         kwp.P3 = p3_saved
+    byte_gap = getattr(kwp, "last_byte_gap", None)
     _set_baud(link, fast_baud)
     cap = _read_frame(link, nwords, window)
     link._fl_last_rx = time.perf_counter()
@@ -367,7 +372,7 @@ def _fast_cmd(link, kwp, sub, params, fast_baud, window=0.5, send_baud=10400,
         cap = cap + cap2
     _gap_update(link, _outcome(w, cap, nwords))
     _diag_request(link, sub, w, cap, nwords, time.perf_counter() - t_req, fast_baud, gap_used,
-                  p4_used)
+                  p4_used, byte_gap)
     return w, cap
 
 
@@ -485,6 +490,13 @@ def fast_stream_connect(link, fast_baud, log=None, is_stop=None, expect_part=Non
     link._fl_build = build
     link._fl_p4_base = None              # (the P4 experiment starts after this connect's timing probe)
     link._fl_log = log
+    # The KWP2000 wake below is a 5-baud init to the EDC15's boot-stub-style KWP
+    # handler, which drops one whose inverted KB2 comes later than ~40 ms (the
+    # OpenPort's own is 50 ms): it then never sends the address complement or
+    # answers the 10 89.  The EDC15 flasher sets the same 30 ms (Edc15Flash).
+    w4 = getattr(link, "set_five_baud_w4", None)
+    if w4 is not None:
+        w4(30)
     link.set_baud(9600); link.clear_rx()
     link.wake_up(0x01, even_parity=False)
     kw0 = _kwp.Kw1281(link, log)
@@ -731,10 +743,32 @@ def _outcome(w, cap, nwords):
     return "silent" if not cap else "junk"
 
 
-def _diag_request(link, sub, w, cap, nwords, dt, baud=None, gap=None, p4=None):
+#: Upper edges (ms) of the classes the longest pause between a request's bytes is
+#: counted in.  The request goes out a byte at a time from Python, so anything else that
+#: holds the interpreter meanwhile (the logger window drawing its graph) stretches a
+#: pause; a frame the ECU sees spread out is one it drops.
+BYTE_GAP_CLASSES = (5, 10, 20, 35)
+
+
+def _byte_gap_class(gap):
+    ms = 1000 * gap
+    lo = 0
+    for hi in BYTE_GAP_CLASSES:
+        if ms < hi:
+            return "%d-%d ms" % (lo, hi)
+        lo = hi
+    return "%d+ ms" % lo
+
+
+def _diag_request(link, sub, w, cap, nwords, dt, baud=None, gap=None, p4=None,
+                  byte_gap=None):
     try:
         d = _diag(link)
         out = _outcome(w, cap, nwords)
+        if byte_gap is not None and sub in (SUBFN_LIST, SUBFN_STORE, SUBFN_FASTLOG):
+            q = d.setdefault("bytegap", {}).setdefault(_byte_gap_class(byte_gap), [0, 0])
+            q[0] += 1
+            q[1] += 0 if out == "ok" or out in ("NRC 0x11", "NRC 0x12") else 1
         if p4 is not None and sub in (SUBFN_LIST, SUBFN_STORE, SUBFN_FASTLOG):
             q = d.setdefault("p4", {}).setdefault(p4, [0, 0])
             q[0] += 1
@@ -829,6 +863,12 @@ def fast_diag_summary(link, log):
         if d["gaps"]:
             log("EDC15-fast: requests lost by the gap before them: %s." % ", ".join(
                 "%d ms %d of %d" % (ms, bad, n) for ms, (n, bad) in sorted(d["gaps"].items())))
+        if d.get("bytegap"):
+            def _lo(k):
+                return int(k.split("-")[0].split("+")[0])
+            log("EDC15-fast: requests lost by the longest pause between their bytes: %s." % ", ".join(
+                "%s %d of %d" % (k, bad, n)
+                for k, (n, bad) in sorted(d["bytegap"].items(), key=lambda kv: _lo(kv[0]))))
         if d.get("p4"):
             log("EDC15-fast: requests lost by the inter-byte gap (P4) while losses were running "
                 "(experiment): %s." % ", ".join("%g ms %d of %d" % (ms, bad, n)

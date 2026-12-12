@@ -73,3 +73,74 @@ def changes_baseline(window, prim) -> Tuple[bytes, str]:
     if found is not None:
         return found
     return own, "the file was opened"
+
+
+def _set_version(proj, s, head, member, size):
+    """``(bytes, description)`` of ``member`` of set ``s`` in the version the
+    control unit holds -- the last flashed one, else the original of the
+    branch whose head is ``head``; None when it cannot be read or is not
+    ``size`` bytes."""
+    try:
+        flashed = proj.last_flashed(s.id) or {}
+        c = s.checkpoint(flashed.get("checkpoint") or "")
+        if c is not None:
+            what = "the version last flashed (%s)" % _version_name(c)
+        else:
+            c = s.root_of(head)
+            what = "the original (%s)" % _version_name(c)
+        if c is None or member is None:
+            return None
+        data = proj.state(s.id, c.id).get(member.id)
+    except Exception:                                   # noqa: BLE001
+        return None
+    if data is None or (size is not None and len(data) != size):
+        return None
+    return bytes(data), what
+
+
+def eeprom_baseline(window, size: int = 512) -> Optional[Tuple[bytes, str]]:
+    """``(bytes, description)`` the EEPROM the tab holds is compared with by a
+    "write only the changes" EEPROM write, or None when the tab has no baseline
+    for it (the changes cannot then be told from the rest).
+
+    * a project tab: the EEPROM's own set (a linked companion, an EEPROM
+      read open on its own, or the flash set's own EEPROM member) in the
+      version last flashed, else its original;
+    * a backup read or opened: the EEPROM as it was read;
+    * an EEPROM image or a container's EEPROM: the file as it was opened."""
+    tab = getattr(window, "__dict__", {}).get("_flash_source") or window
+    ref = getattr(tab, "project_ref", None)
+    if ref is not None:
+        try:
+            from ..project import companions as _co
+            proj, s = ref.doc.project, ref.set
+            if getattr(tab, "is_eeprom_image", lambda: False)():
+                return project_baseline(tab, size)
+            comp = _co.links(proj, s.id).get("eeprom")
+            if comp is not None and comp.active is not None:
+                return _set_version(proj, comp, comp.active.head,
+                                    _co.main_member(comp), size)
+            m = s.member("eeprom")
+            if m is not None:
+                return _set_version(proj, s, ref.branch.head, m, size)
+        except Exception:                               # noqa: BLE001
+            return None
+        return None
+    held = getattr(tab, "_eeprom", None)
+    if held is not None:
+        orig = getattr(tab, "_eeprom_orig", None)
+        return ((bytes(orig), "the EEPROM was read or opened")
+                if orig is not None and len(orig) == size else None)
+    prim = getattr(tab, "primary", None)
+    if prim is None:
+        return None
+    try:
+        if getattr(tab, "is_eeprom_image", lambda: False)():
+            data = bytes(prim.original)
+        else:
+            data = dict(prim._container_regions()).get(prim.EEPROM_REGION)
+    except Exception:                                   # noqa: BLE001
+        return None
+    if data is None or len(data) != size:
+        return None
+    return bytes(data), "the file was opened"

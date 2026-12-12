@@ -214,9 +214,11 @@ def _stamp() -> str:
 
 
 class FlashTrace:
-    """One flash job's use of the trace file."""
+    """One flash job's use of the trace file (or one logging session's: see
+    :mod:`ovtsuite.datalog.logtrace`)."""
 
-    def __init__(self, path: str, max_bytes: int, keep: int, title: str = ""):
+    def __init__(self, path: str, max_bytes: int, keep: int, title: str = "",
+                 kind: str = "flash"):
         self.file = TraceFile(path, max_bytes, keep)
         self.path = self.file.path
         self.max_bytes = self.file.max_bytes
@@ -224,8 +226,10 @@ class FlashTrace:
         self.frames = 0                     # CAN frames written
         self.kbytes = 0                     # K-line bytes written
         self._bridge_used = False
-        self.file.write("# ==== %s flash trace -- %s -- %s ====" % (
-            branding.APP_NAME, title or "session",
+        # ``kind`` names whose trace it is: the logger's (ovtsuite.datalog.
+        # logtrace) uses this same class and file format
+        self.file.write("# ==== %s %s trace -- %s -- %s ====" % (
+            branding.APP_NAME, kind, title or "session",
             time.strftime("%Y-%m-%d %H:%M:%S")))
 
     # -- what goes in ---------------------------------------------------------

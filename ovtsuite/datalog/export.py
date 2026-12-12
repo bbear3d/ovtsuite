@@ -14,6 +14,7 @@ import os
 from dataclasses import dataclass
 from typing import List, Optional
 
+from .. import branding
 from . import logfile as _lf
 
 
@@ -26,7 +27,7 @@ class Format:
 
 
 FORMATS = (
-    Format("ovt", "OVT-Suite log (CSV)",
+    Format("ovt", branding.APP_NAME + " log (CSV)",
            "The log's own layout: a marker line, the labels and one row per sample with the "
            "values as the logger shows them.",
            "_ovt"),

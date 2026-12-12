@@ -383,6 +383,17 @@ bad checksums), as a version named *checksums corrected*.
 To remove several logs, patches or attachments at once (fault-code reads
 among them), select them with Ctrl-click or Shift-click and choose **Remove
 *n* items**, or press **Delete**; you are asked once for all of them.
+
+A removal is undone like any other edit: it is a step in the undo history of
+the project's tab, so **Edit > Undo** (Ctrl+Z, the toolbar button and its
+history list) puts it back and **Redo** takes it out again. Beside that, a bar
+under the Project panel says what was removed, with **Undo** (it goes away after a short while, or with its **×**),
+and right-clicking the project, its Logs, Patches or Attachments heading, or an
+item offers **Undo remove**. Each Undo puts the last removal back where it was,
+with its contents, pin and note; the ones before it follow, one at a time. The
+project keeps the last 20 removals (and at most 256 MB of file contents)
+while it is open; they are not saved with it, so a removal cannot be undone
+after the project is closed. A log the log cap deletes is not kept.
 - **Logs** / **Patches** / **Attachments** (the headings) -- add one.
 
 Each project lists its **Logs**, **Patches** and **Attachments** under its

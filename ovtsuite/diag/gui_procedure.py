@@ -35,6 +35,41 @@ class GuiPrompter(QtCore.QObject, Prompter):
         QtCore.QObject.__init__(self)
         self._q: "queue.Queue" = queue.Queue()
         self.stopped = False
+        #: ``keepalive()`` of the module's session and how often it is due, set by the
+        #: thread that runs the engine: a K-line module ends its session after a second
+        #: or so without a block (a VDO cluster: 1.0-1.2 s), and an engine that waits for
+        #: the user's answer sends nothing
+        self.keepalive = None
+        self.keepalive_s = 0.5
+        self._last_ka = 0.0
+
+    def _idle(self):
+        """The engine's thread is only waiting: keep the module's session going."""
+        ka = self.keepalive
+        now = time.monotonic()
+        if ka is None or now - self._last_ka < self.keepalive_s:
+            return
+        self._last_ka = now
+        try:
+            ka()
+        except Exception:
+            self.keepalive = None            # the engine's next request reports the dead link
+
+    def _get(self, timeout=None):
+        """``queue.get`` that keeps the session alive while it waits (``queue.Empty``
+        after ``timeout`` as usual)."""
+        end = None if timeout is None else time.monotonic() + timeout
+        while True:
+            step = self.keepalive_s if self.keepalive is not None else None
+            if end is not None:
+                left = max(0.0, end - time.monotonic())
+                step = left if step is None else min(step, left)
+            try:
+                return self._q.get(timeout=step)
+            except queue.Empty:
+                if end is not None and time.monotonic() >= end:
+                    raise
+                self._idle()
 
     # ---- the dialog answers
     def answer(self, value):
@@ -50,7 +85,7 @@ class GuiPrompter(QtCore.QObject, Prompter):
         # wait for a user who has gone, nor ask a question nobody can answer
         if self.stopped:
             return None
-        v = self._q.get()
+        v = self._get()
         if v is _STOP:
             self.stopped = True
             return None
@@ -94,7 +129,7 @@ class GuiPrompter(QtCore.QObject, Prompter):
             self.ask.emit("live_rows", {"rows": rows, "n": n, "elapsed": time.time() - start,
                                         "left": None if end is None else max(0.0, end - time.time())})
             try:
-                v = self._q.get(timeout=0.15)
+                v = self._get(0.15)
                 if v is _STOP:
                     self.stopped = True
                 elif v == "skip":
@@ -111,13 +146,13 @@ class GuiPrompter(QtCore.QObject, Prompter):
         end = time.time() + seconds
         while time.time() < end and not self.stopped:
             try:
-                v = self._q.get(timeout=0.1)
+                v = self._get(0.1)
                 if v is _STOP:
                     self.stopped = True
                 elif v == "skip":
                     break
             except queue.Empty:
-                pass
+                self._idle()
         return not self.stopped
 
     def progress(self, step_index, total, text):

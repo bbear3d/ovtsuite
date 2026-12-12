@@ -509,6 +509,17 @@ def _pyftdi():
         _pyftdi_reason = "; ".join(r for r in (_libusb_reason, _pyftdi_missing) if r)
         return None
     _pyftdi_reason = _libusb_reason
+    # pyftdi keeps the result of its USB scan for the life of the process and
+    # never looks again: a cable plugged in after the first listing never
+    # appeared (Refresh included), and one replugged kept its old bus address
+    # (USB error 19 on open). This is called at the start of every listing and
+    # open, so each one sees the bus as it is now. Only the scan is dropped;
+    # ports already open keep their devices.
+    try:
+        from pyftdi.usbtools import UsbTools
+        UsbTools.flush_cache()
+    except Exception:
+        pass
     for vid, pid, name in KNOWN_NONSTANDARD:
         try:
             Ftdi.add_custom_product(vid, pid, name.lower().replace(" ", "-"))

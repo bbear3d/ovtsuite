@@ -785,7 +785,8 @@ class CommandPalette(QtWidgets.QFrame):
         """The mouse moved over the list: the row under it becomes current. (Only real mouse
         moves count: a list scrolled by the keyboard under a resting mouse must not jump.)"""
         index = self._view.indexAt(pos)
-        if index.isValid() and self._model.rows[index.row()].type == "hit"                 and index != self._view.currentIndex():
+        if index.isValid() and self._model.rows[index.row()].type == "hit" \
+                and index != self._view.currentIndex():
             self._view.setCurrentIndex(index)
             self._describe()
 

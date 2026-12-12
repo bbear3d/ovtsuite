@@ -47,7 +47,11 @@ answers inside a session.
    adds a point to the strip chart. The counter beside the buttons shows the
    rows written and the rate over the last few seconds, for example
    "812 rows, 6.4 Hz". While you are connected but not logging, it shows how
-   often the group you are browsing is read, for example "8.1 Hz".
+   often the group you are browsing is read, for example "8.1 Hz". Beside
+   **Stop**, a clock with a red dot shows how long this recording has been
+   going, for example "02:15" (and "1:02:15" after an hour). It counts from
+   **Start logging**, whatever the chart is doing, and it stops while you
+   **Pause**, turning amber and saying "paused".
 4. **Pause** (a toggle) stops writing rows but keeps the session open with
    keep-alive messages — use it while you wait or turn round. Press it again
    to carry on in the same file.
@@ -100,6 +104,19 @@ ticked cells, from the moment you connect (before, during and between logs).
 
 For a whole log, with a cursor and the rows beside it, use the
 [Log file](log-files.md) tab.
+
+### Live view
+
+**Live view**, beside the counter, decides whether the chart is drawn, while
+you record and while you are only connected. The chart is drawn only in the
+short pause after each row, before the next request goes out, so normally it
+does not slow the logging down. If you still want to leave the computer's time
+to the logging alone, for example on an old laptop or with EDC15 fast logging,
+untick it. With it off, the log is recorded just the same, the **Value**
+column and the counter still follow every row, and the chart says *Live view
+is off*. Tick it again and the chart shows everything read meanwhile. You can
+switch it at any time, also during a log, and the box keeps its setting for the
+next time.
 
 ## What "N/A" means
 

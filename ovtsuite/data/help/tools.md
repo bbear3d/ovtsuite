@@ -18,7 +18,7 @@ the project.
 | [End of injection](tools/end-of-injection.md) | **Tools > End of injection...** | When the injection ends on an EDC15P / EDC16 unit-injector engine, and moving it |
 | [Injector setup (unit injectors)](tools/injector-setup-pd.md) | **Tools > Injector setup...** | Fitting other injectors or nozzles to an EDC15P / EDC16 unit-injector engine |
 | [Dyno chart](tools/dyno.md) | **Tools > Dyno chart...**, or **Dyno** on the edit bar (Ctrl+4) | The power and torque an EDC15 / EDC16 file asks for at full load, against the original or another reference |
-| [Feature switches](tools/feature-switches.md) | **Tools > Feature switches...** | Turning EDC15 / EDC16 functions on and off as one bundle: cruise, A/C, EGR, DPF, smoke limiter by MAF or MAP and more |
+| [Function switches](tools/function-switches.md) | **Tools > Function switches...** | Turning EDC15 / EDC16 functions on and off as one bundle: cruise, A/C, EGR, DPF, smoke limiter by MAF or MAP and more |
 | [Full-load shift points](tools/full-load-shifts.md) | **Tools > Shift map editor...**, step *Full-load optimum* | Full-throttle upshifts set from the torque of the project's engine ECU, blended into the rest of the maps |
 | [Part-load shift strategy and log replay](tools/part-load-shifts.md) | **Tools > Shift map editor...**, steps *Part-load strategy* and *Pedal axis to the ECU's full torque*, box *Replay* | Economy for D and sport for S, the gearbox pedal lined up with the engine's, and what an edit does to fuel and response on your logged drives |
 | [Gear ratios](tools/gear-ratios.md) | **Tools > Gear ratios...** (Ctrl+G) | Gearbox ratios and gear recognition |

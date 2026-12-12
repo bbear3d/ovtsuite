@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The Feature switches form a table hook can ask for (``FS_FORM``), and the
+"""The Function switches form a table hook can ask for (``FS_FORM``), and the
 v/n band generator the gear hook shares with the gear-ratio editor."""
 import math
 import os

@@ -322,7 +322,10 @@ class ProcedureRun:
                 before = self.sess.adaptation_read(ch).value
             except Exception:
                 before = None
-            plan.append(Write(str(eid), ch, before, int(as_int(val, 0))))
+            wanted = as_int(val, None)
+            if wanted is None:          # a typo in a pack must not become a write of 0
+                raise ProcedureError("%s: %r is not a number to write" % (eid, val))
+            plan.append(Write(str(eid), ch, before, int(wanted)))
         detail = "\n".join("channel %03d %s: %s -> %d" % (w.channel, self._entry_name(w.entry_id),
                                                         "-" if w.before is None else w.before, w.wanted)
                            for w in plan)

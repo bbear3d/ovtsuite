@@ -48,4 +48,6 @@ order: 80
 | A column is not on the chart | Only plain numbers are drawn; text values (and N/A) are not. A text cell that spells a number — the 6HP19's engaged gear, "3" — counts as a number (also in older logs, where it was written as `"3 "`); a letter such as "R" leaves a gap. |
 | The tab says "Reading ..." for a while | A long log is still being read; the chart and table fill in when it is done. |
 
+To see what was actually sent and received, turn on **Tools > Options > Logger > Trace logging sessions**, reconnect, and open the trace file in the [Bus Sniffer](../sniffer.md) (see [Options](../options.md#logger)).
+
 See also the general [Troubleshooting](../troubleshooting.md) page.

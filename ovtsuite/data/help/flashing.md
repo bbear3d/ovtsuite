@@ -142,9 +142,11 @@ binary before it is written, and to show its tables.
 **Disable Fast Init** (K-line, EDC16): by default the flasher wakes the ECU
 with the ISO 14230 fast init, which the later EDC16 ECUs need, and falls back
 to the 5-baud slow init if fast init gets no answer. Tick it to use only the
-slow init, for older ECUs that want it. With a J2534 device the box is greyed
-out: the device does the fast init in hardware. EDC15 and the VDO cluster
-always use the slow init, so the box is not shown for them.
+slow init, for older ECUs that want it. It works with a J2534 device too (the
+device otherwise does the fast init in hardware): tick it when the device's
+fast init gets no answer, so the flasher goes straight to the slow init instead
+of trying fast init three times first. EDC15 and the VDO cluster always use
+the slow init, so the box is not shown for them.
 
 ## Remembered settings
 

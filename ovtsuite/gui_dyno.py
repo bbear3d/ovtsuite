@@ -130,8 +130,13 @@ class DynoState(QtCore.QObject):
                 setattr(self.cond, k, type(cur)(v) if not isinstance(cur, str) else str(v))
             except (TypeError, ValueError):
                 pass
-        self.power_unit = str(s.value(POWER_KEY, _dy.DEFAULT_POWER))
-        self.torque_unit = str(s.value(TORQUE_KEY, _dy.DEFAULT_TORQUE))
+        # until chosen here, the units chosen in Tools > Options > Units
+        from . import units as _units
+        ch = _units.choices()
+        self.power_unit = str(s.value(POWER_KEY, ch.get("power")
+                                      or _dy.DEFAULT_POWER))
+        self.torque_unit = str(s.value(TORQUE_KEY, ch.get("torque")
+                                       or _dy.DEFAULT_TORQUE))
         kind = str(s.value(REF_KEY, _dy.REF_ORIGINAL))
         #: the reference: (kind, version id) -- kind REF_* of ovtsuite.dyno,
         #: or REF_SOURCE with the source's key
@@ -145,7 +150,11 @@ class DynoState(QtCore.QObject):
         #: the x axis: engine speed, or road speed in a gear
         #: (``k``: km/h per 1000 rpm the user set, per gear)
         from . import dyno_speed as _sp
-        self.xaxis = {"mode": "rpm", "gear": 0, "k": {}, "unit": "kmh",
+        from . import units as _units
+        # road speed starts in the unit chosen in Tools > Options > Units
+        self.xaxis = {"mode": "rpm", "gear": 0, "k": {},
+                      "unit": "mph" if _units.choices().get("speed") == "mph"
+                      else "kmh",
                       "gearbox": "", "tyre": _sp.DEFAULT_TYRE}
         # results
         self.models: List[_dy.DynoModel] = []

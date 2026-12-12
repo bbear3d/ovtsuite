@@ -123,7 +123,7 @@ def test_a_shorter_stored_mpc_is_padded_to_the_working_image(size):
     short = _mpc()[:size]
     padded = B.pad_mpc(short)
     assert len(padded) == B.MPC_IMAGE_SIZE and padded[:0x80000] == _mpc()[:0x80000]
-    assert padded[0x80000:] == b"\xFF" * 0x1000
+    assert padded[0x80000:] == _mpc()[:size][0x80000:].ljust(0x1000, bytes([0xFF]))   # the row kept, the rest blank
     assert B.available(_image(), short)["mpc"]
     fl = Fl()
     W.write_blocks(fl, _image(), short, blocks=("mpc",), arm=True,
@@ -193,3 +193,32 @@ def test_a_busy_ecu_keeps_the_step_on_screen():
     gui_flash.FlashDialog._show_stage(dlg, "Erasing the program...")
     gui_flash.FlashDialog._show_stage(dlg, BUSY + "service 0x31, 7F 31 78)")
     assert shown == ["Erasing the program..."]
+
+
+def test_a_blank_mpc_is_refused_before_a_session_opens():
+    import pytest
+    from ovtsuite.flash import edc16_write as W, edc16_blocks as B
+    with pytest.raises(ValueError, match="blank"):
+        W.write_blocks(None, b"\xFF" * B.FULL_SIZE, b"\xFF" * B.MPC_IMAGE_SIZE,
+                       blocks=("mpc",), arm=True)
+
+
+@pytest.mark.parametrize("blocks", [("boot",), ("boot", "program"), ("boot", "cal")])
+def test_a_boot_write_needs_the_program_and_calibration(blocks):
+    """The boot erase (the only range the ECU accepts) also wipes the program
+    and calibration, so Boot is never written without them."""
+    fl = Fl()
+    with pytest.raises(ValueError, match="cannot be written without"):
+        W.write_blocks(fl, _image(), None, blocks=blocks, arm=True)
+    assert fl.calls == []                       # refused before a session opens
+    assert B.missing_with_boot(blocks)
+    assert B.missing_with_boot(("program", "cal")) == []
+    assert B.missing_with_boot(("cal",)) == []
+    assert B.with_boot(("boot",)) == ["boot", "program", "cal"]
+
+
+def test_a_boot_write_with_them_runs_all_three():
+    fl = Fl()
+    W.write_blocks(fl, _image(), None, blocks=("boot", "program", "cal"), arm=True)
+    erased = [c[1] for c in fl.calls if c[0] == "erase"]
+    assert erased[0] == 0x010000 and 0x040000 in erased and 0x180000 in erased

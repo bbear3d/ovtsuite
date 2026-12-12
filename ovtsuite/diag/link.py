@@ -22,6 +22,12 @@ from ..flash import j2534 as _j
 from ..flash.transport import KLine
 
 OPENPORT_USB = "openport-usb"
+#: A TP 2.0 link sends its own channel test (A3) about this often while it is used, the
+#: way a widely-used vendor tool does, instead of only answering the module's: a picky
+#: module that gets no test of ours for a while drops the channel (the same figure the
+#: EDC16 flasher uses). It goes out with the next request, so an idle session's
+#: tester-present (``gui_diag.KEEPALIVE_S["can"]``) carries it.
+TP20_TESTER_KEEPALIVE_MS = 550.0
 SM2_USB = "sm2-usb"                  # a Scanmatik SM2 over libusb; an "openport"-kind interface
 Log = Callable[[str], None]
 
@@ -219,7 +225,7 @@ class Bus:
         port), closable without touching the connection. ``setup_timeout_ms``
         shortens the channel-setup wait (a scan visiting modules that may not
         be there; a fitted module answers the setup within milliseconds)."""
-        from ..flash.tp20_transport import CanKLine, Tp20Channel
+        from ..flash.tp20_transport import CanKLine, Tp20Channel, Tp20Params
         log = log or self._log
         tp20 = module.get("tp20") or {}
         if "dest" not in tp20:
@@ -227,7 +233,8 @@ class Bus:
         dest = _int(tp20["dest"])
         listen = self.listen_ids.take()
         port = self.mux.subscribe("%s (dest 0x%02X)" % (module.get("addr", "?"), dest))
-        tp = Tp20Channel(port, dest=dest, listen_id=listen, log=log)
+        tp = Tp20Channel(port, dest=dest, listen_id=listen, log=log,
+                         params=Tp20Params(tester_keepalive_ms=TP20_TESTER_KEEPALIVE_MS))
         if setup_timeout_ms:
             tp.poll_timeout_ms = int(setup_timeout_ms)
         k = CanKLine(tp=tp, dest=dest, log=log)
@@ -315,16 +322,18 @@ def open_link(iface: Interface, transport: str, module: dict, log: Optional[Log]
             return Link(CanKLine(tp=tp, dest=dest, log=log), [_Releaser(client)], "can",
                         "TP 2.0 dest 0x%02X via %s" % (dest, iface.label))
         dev = open_device(iface)
-        from ..flash.tp20_transport import CanKLine
+        from ..flash.tp20_transport import CanKLine, Tp20Params
         with _closing(dev):
             if isinstance(dev, _j.BridgePassThru):
-                tp = dev.open_tp20(dest=dest, baud=can_rate, params={"block_size": 0x0F})
+                tp = dev.open_tp20(dest=dest, baud=can_rate,
+                                   params={"block_size": 0x0F, "tester_keepalive_ms": TP20_TESTER_KEEPALIVE_MS})
                 k = CanKLine(tp=tp, dest=dest, log=log)
             else:
                 ch = dev.connect(_j.CAN, can_rate)
                 ch.pass_all()
                 ch.clear_rx()
-                k = CanKLine(ch, dest=dest, log=log)
+                k = CanKLine(ch, dest=dest, log=log,
+                             params=Tp20Params(tester_keepalive_ms=TP20_TESTER_KEEPALIVE_MS))
         return Link(k, [dev], "can", "TP 2.0 dest 0x%02X on %s" % (dest, iface.label))
     # ---- K-line
     if not iface.kline_capable:

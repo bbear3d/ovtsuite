@@ -218,6 +218,36 @@ def take(project, sid: str, role: str, data: bytes, label: str = "") -> str:
     return "version"
 
 
+def peel(project, sid: str, images: Dict[str, bytes]) -> Dict[str, tuple]:
+    """For a flash set that has no history yet: take its EEPROM / MPC parts out
+    of ``images`` (in place) and drop their members, so the first checkpoint
+    holds the flash alone. Returns ``{role: (bytes, base)}`` for
+    :func:`attach_peeled`, which makes them companion sets *after* the root
+    exists -- a part is then stored once, not in the root and again in the
+    companion. Nothing is taken from a set with checkpoints, or for a role
+    already linked."""
+    from .. import platforms as P
+    s = project.set(sid)
+    if s.checkpoints or s.platform not in P.EEPROM_FOR:
+        return {}
+    out = {}
+    for role in P.companion_roles(s.platform):
+        m = next((m for m in s.members if m.role == role), None)
+        if m is None or m.id not in images or links(project, sid).get(role):
+            continue
+        out[role] = (bytes(images.pop(m.id)), m.base if role == "mpc" else 0)
+        s.members = [x for x in s.members if x.id != m.id]
+    return out
+
+
+def attach_peeled(project, sid: str, peeled: Dict[str, tuple], label: str = "",
+                  source: Optional[dict] = None) -> List[BinarySet]:
+    return [attach(project, sid, role, data, base=base,
+                   label=label or "Read with %s" % project.set(sid).name,
+                   source=dict(source or {}))
+            for role, (data, base) in peeled.items()]
+
+
 def split(project, sid: str) -> List[BinarySet]:
     """Move the ``eeprom`` / ``mpc`` members of flash set ``sid`` out into
     companion sets (from the head of its active branch) and link them. Returns

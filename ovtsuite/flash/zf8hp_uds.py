@@ -27,7 +27,7 @@ KNOWN from the 19 real 8K0/8R0927158 FRFs (see ovtsuite.frf / ovtsuite.zf8hp):
   * the blocks' absolute bases in the 2 MB flash, from their ZF descriptors.
 
 ASSUMED (the VAG ODX-F programming choreography, verified on the 6HP28 in this
-same car family and bench-captured from ODIS, but not yet on an 8HP):
+same car family and bench-captured from the vendor tool, but not yet on an 8HP):
   * UDS on 0x7E1/0x7E9 (the gearbox TCU's physical ids on B8 cars);
   * the service sequence ``10 03`` -> ``31 01 0203`` -> quiet bus -> ``10 02``
     -> ``27 11/12`` -> ``2E F15A`` -> per block ``31 01 FF00 01 <id>``,

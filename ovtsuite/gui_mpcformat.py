@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Exporting an EDC16 internal flash (MPC) in the form the other tool wants.
 
-An MPC image is stored plain (0x81000, 0x80100 or 0x80000 bytes) or compressed
+An MPC image is stored plain (0x81000, 0x80200, 0x80100 or 0x80000 bytes) or compressed
 (the XOR / zlib ``.MPC`` of the BDM tools); every one of them opens here, and
 every one can be written (:data:`ovtsuite.platforms.edc16.MPC_FORMATS`). The
 save dialog lists the forms as file types, starting at the one the image came

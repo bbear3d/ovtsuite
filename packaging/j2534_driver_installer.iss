@@ -26,6 +26,17 @@
 ; (Tactrix's, which stays installed) or switches it back at any time -- a different
 ; cable (the binding belongs to one serial number) needs it too. Uninstalling this
 ; add-on switches every cable it bound back.
+;
+; It also carries OVT-Suite's own J2534 DLL (ovtj2534_x86/x64.dll) and its
+; configurator (tools\j2534drv, built into j2534_driver\native by build.ps1), which
+; list a cable that is on WinUSB as a J2534 device for OTHER programs. OVT-Suite
+; itself never needs them. The "j2534reg" task registers them; "Register J2534
+; drivers" / "Deregister J2534 drivers" in the Start menu do it later; uninstalling
+; removes the registrations.
+;
+; This add-on is the one place the driver and the DLL ship: the full and the base
+; installer leave them out unless built with /DBundleUsbDriver (build.ps1
+; -BundleUsbDriver), which brings back addon_usbdriver.iss.
 
 #ifndef DriverVersion
   #define DriverVersion "0.0.0"
@@ -75,7 +86,28 @@ SignedUninstaller=yes
 #endif
 
 [Messages]
-WelcomeLabel2=This gives a Tactrix OpenPort 2.0 or a Scanmatik SM2 cable the WinUSB driver that is built into Windows, so [name] programs can use it directly ("USB direct"), without the maker's driver. An OpenPort stops being a COM port.%n%nSetup will ask you to plug the cable in first.
+WelcomeLabel2=This gives a Tactrix OpenPort 2.0 or a Scanmatik SM2 cable the WinUSB driver that is built into Windows, so [name] programs can use it directly ("USB direct"), without the maker's driver. An OpenPort stops being a COM port. It can also register OVT-Suite's J2534 driver, so other J2534 programs can use the cable.%n%nSetup will ask you to plug the cable in first.
+
+[Tasks]
+; Lists the cable as a J2534 device for OTHER programs. OVT-Suite itself never uses
+; that DLL (it drives the cable directly); it needs the cable on WinUSB.
+Name: "j2534reg"; \
+    Description: "Register the OVT-Suite J2534 driver for other J2534 programs"; \
+    Flags: unchecked
+
+; The native J2534 DLLs and the configurator. A RELEASE build must have all four: a
+; signed build (/DSignTool) or /DRequireJ2534 stops with an error when one is missing.
+; A development build without them still compiles (the files are left out).
+#define J2534Native (Pos(":", SourceDir) > 0 ? SourceDir : AddBackslash(SourcePath) + SourceDir) + "\native\"
+#if !FileExists(J2534Native + "ovtj2534_x86.dll") || !FileExists(J2534Native + "ovtj2534_x64.dll") || !FileExists(J2534Native + "ovtj2534cfg_x86.exe") || !FileExists(J2534Native + "ovtj2534cfg_x64.exe")
+  #if defined(SignTool) || defined(RequireJ2534)
+    #error The native J2534 driver is incomplete: packaging\j2534_driver\native needs ovtj2534_x86.dll, ovtj2534_x64.dll, ovtj2534cfg_x86.exe and ovtj2534cfg_x64.exe (build tools\j2534drv with MSYS2 mingw32 and mingw64; build.ps1 does it).
+  #else
+    #define J2534Skip " skipifsourcedoesntexist"
+  #endif
+#else
+  #define J2534Skip ""
+#endif
 
 [Files]
 ; the engine, installed (the Start menu entry and the uninstaller run it) ...
@@ -84,6 +116,8 @@ Source: "{#SourceDir}\j2534_driver.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ovtsuite_openport.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; ... and extracted to the temp folder for the wizard's own checks before install
 Source: "{#SourceDir}\{#ScriptName}"; DestDir: "{tmp}"; Flags: dontcopy
+; the J2534 DLL for other programs and its configurator (see the check above)
+Source: "{#SourceDir}\native\*"; DestDir: "{app}"; Flags: ignoreversion{#J2534Skip}
 
 [Icons]
 Name: "{group}\J2534 USB driver"; \
@@ -92,6 +126,21 @@ Name: "{group}\J2534 USB driver"; \
     IconFilename: "{app}\ovtsuite_openport.ico"; \
     AppUserModelID: "OVT-Suite.J2534Driver"; \
     Comment: "Install, override or restore the USB driver of an OpenPort or SM2"
+Name: "{group}\Register J2534 drivers (OpenPort and SM2)"; \
+    Filename: "{app}\ovtj2534cfg_x86.exe"; \
+    IconFilename: "{app}\ovtsuite_openport.ico"; \
+    Comment: "Lists the OpenPort and SM2 that is plugged in for other J2534 programs"; \
+    Check: HaveConfigurator
+Name: "{group}\Deregister J2534 drivers"; \
+    Filename: "{app}\ovtj2534cfg_x86.exe"; \
+    Parameters: "unregister --elevate --pause"; \
+    IconFilename: "{app}\ovtsuite_openport.ico"; \
+    Comment: "Removes the OpenPort and SM2 entries OVT-Suite made for other J2534 programs"; \
+    Check: HaveConfigurator
+
+[UninstallDelete]
+; the per-cable copies of the J2534 DLL the configurator makes
+Type: files; Name: "{app}\ovtj2534_*"
 
 [Registry]
 ; what the engine records when it overrides a maker's driver (so a restore can be checked)
@@ -112,6 +161,7 @@ var
   SkipBinding: Boolean;
   HaveTactrix, HaveToBind, HaveOther, HaveOurs, TactrixCable: Boolean;
   ResultText: String;
+  TasksSeen: Boolean;
 
 function PowerShellExe(): String;
 begin
@@ -236,10 +286,106 @@ begin
   ReplaceBox.OnClick := @ReplaceBoxClick;
 end;
 
+// True when an "OVT-Suite*" key is under PassThruSupport.04.04 in the given registry view.
+function HasOurEntries(Root: Integer): Boolean;
+var
+  Names: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  if RegGetSubkeyNames(Root, 'SOFTWARE\PassThruSupport.04.04', Names) then
+    for I := 0 to GetArrayLength(Names) - 1 do
+      if CompareText(Copy(Names[I], 1, 9), 'OVT-Suite') = 0 then
+      begin
+        Result := True;
+        Exit;
+      end;
+end;
+
+function AnyOurEntries(): Boolean;
+begin
+  Result := HasOurEntries(HKLM32);
+  if (not Result) and IsWin64 then
+    Result := HasOurEntries(HKLM64);
+end;
+
+function HaveConfigurator(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\ovtj2534cfg_x86.exe'));
+end;
+
+// The "j2534reg" task: the configurator lists each cable that is plugged in and on WinUSB as
+// a J2534 device for other programs. 0 = registered, 2 = nothing to register.
+procedure RegisterJ2534();
+var
+  Code: Integer;
+  Exe, Msg: String;
+begin
+  Exe := ExpandConstant('{app}\ovtj2534cfg_x86.exe');
+  if not FileExists(Exe) then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Registering the J2534 driver...';
+  Sleep(1500);                                   // the cable has just been given its driver
+  if not Exec(Exe, 'register', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  if Code = 2 then
+  begin
+    Sleep(2500);
+    if not Exec(Exe, 'register', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Code := -1;
+  end;
+  case Code of
+    0: Msg := 'The OVT-Suite J2534 driver is registered for other J2534 programs.';
+    2: Msg := 'No OpenPort or SM2 on the WinUSB driver was found, so no J2534 driver was registered. Plug the cable in and run "Register J2534 drivers (OpenPort and SM2)" from the Start menu.';
+    4: Msg := 'The J2534 driver could not be registered completely (a file could not be copied, or one of the two registry views could not be written). Nothing it had just added was kept. Close any program that uses J2534 and run "Register J2534 drivers (OpenPort and SM2)" from the Start menu to try again.';
+  else
+    Msg := 'The J2534 driver could not be registered. Run "Register J2534 drivers (OpenPort and SM2)" from the Start menu to try again.';
+  end;
+  if ResultText <> '' then
+    ResultText := ResultText + #13#10#13#10;
+  ResultText := ResultText + Msg;
+end;
+
+// Uninstall: remove the J2534 registrations (whatever made them) and the machine-wide DLLs.
+// The entries live in HKLM, outside the uninstall log: read the registry, not a flag.
+procedure DeregisterJ2534();
+var
+  Code: Integer;
+  Exe: String;
+begin
+  if not AnyOurEntries() then
+    Exit;
+  Exe := ExpandConstant('{app}\ovtj2534cfg_x86.exe');
+  Code := -1;
+  if FileExists(Exe) and Exec(Exe, 'unregister', '', SW_HIDE, ewWaitUntilTerminated, Code) and
+     (Code = 0) and not AnyOurEntries() then
+    Exit;
+  Log('J2534 deregistration incomplete, exit code ' + IntToStr(Code));
+  if not UninstallSilent then
+    MsgBox('OVT-Suite''s J2534 entries could not be removed, so other J2534 programs may still list them.' + #13#10#13#10 +
+           'To remove them, open a Command Prompt as administrator and run:' + #13#10#13#10 +
+           '"%CommonProgramFiles%\OVT-Suite\J2534\ovtj2534cfg_x86.exe" unregister',
+           mbError, MB_OK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    DeregisterJ2534();
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = CablePage.ID then
     ShowSurvey();
+  // registered before (by this add-on or an earlier full install): register again, so the
+  // entries point at the DLLs setup has just replaced
+  if (CurPageID = wpSelectTasks) and not TasksSeen then
+  begin
+    TasksSeen := True;
+    if AnyOurEntries() then
+      WizardSelectTasks('j2534reg');
+  end;
   if (CurPageID = wpFinished) and (ResultText <> '') then
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + ResultText;
 end;
@@ -312,4 +458,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and not SkipBinding then
     BindCable();
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('j2534reg') then
+    RegisterJ2534();
 end;

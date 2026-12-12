@@ -83,7 +83,7 @@ NOTREADY_RETX_MS = 10           # a 9x "not ready" wants a PROMPT re-nudge, not 
                                 # RETX_MS wait: this ECU flow-controls nearly every
                                 # TransferData block with 9x and won't send a ready
                                 # unprompted, so waiting 200 ms per chunk was the ~5x
-                                # transfer slowdown vs ODIS. On-car this ECU not-readies the FIRST ack-window
+                                # transfer slowdown vs the vendor tool. On-car this ECU not-readies the FIRST ack-window
                                 # of nearly every chunk (still finalizing the prior
                                 # write) then answers our re-nudge ~immediately, so a
                                 # tight 10 ms re-nudge recovers each far faster.
@@ -165,7 +165,7 @@ class Tp20Params:
                                     # so for this ECU specifically, honoring only our own
                                     # advertised t3_ms is proven safe on real hardware.
     inter_send_ms: float = 0.0      # proactive gap BEFORE each message we send (a precise
-                                    # busy-wait). The captured ODIS flash leaves ~4 ms
+                                    # busy-wait). The captured vendor-tool flash leaves ~4 ms
                                     # between a TransferData's 0x76 and the next chunk's
                                     # first frame; that breather lets this HVAC ECU finish
                                     # the prior chunk's flash write so it does NOT
@@ -173,7 +173,7 @@ class Tp20Params:
                                     # for Climatronic to avoid the not-ready storm at the
                                     # source (vs merely recovering from it via NOTREADY).
     tx_ack_every: int = 0           # request an ACK every N frames WE send (0 = use the
-                                    # ECU's advertised block size). The captured ODIS
+                                    # ECU's advertised block size). The captured vendor tool
                                     # flash requests an ack every ~4 frames, far below
                                     # the ECU's BS=15; acking only every 15 overran this
                                     # HVAC ECU and it flow-controlled nearly every block

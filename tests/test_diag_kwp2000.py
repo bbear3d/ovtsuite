@@ -305,3 +305,29 @@ def test_platform_from_factory_catalogue_and_catalogue_cell_names():
     names = sess.group_names(g)
     assert names and any(names)
     sess.close()
+
+
+def test_a_k_line_connect_drops_the_slow_init_waits_of_a_j2534_link(monkeypatch):
+    """A J2534 link that fell back from fast init to the 5-baud init sits on an ISO9141
+    channel with the init's P3 55 ms / P1 20 ms on every request: the session asks the link
+    to drop them once connected (a link without the knob is left alone)."""
+    seen = []
+
+    class _K:
+        def set_read_timing(self):
+            seen.append("timing")
+
+    class _Plain:
+        pass
+
+    def session(k):
+        sess = ModuleSession(L.Link(k, [], "kline"), {"addr": "01", "name": "Engine"}, None)
+        monkeypatch.setattr(sess, "_connect_kline", lambda *a, **kw: seen.append("connect"))
+        monkeypatch.setattr(sess, "_identify", lambda: seen.append("identify"))
+        return sess
+
+    session(_K()).connect()
+    assert seen == ["connect", "timing", "identify"]
+    seen.clear()
+    session(_Plain()).connect()
+    assert seen == ["connect", "identify"]

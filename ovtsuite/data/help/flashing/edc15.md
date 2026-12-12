@@ -53,11 +53,14 @@ the first thing to try. See [Backups and recovery](backups-and-recovery.md#edc15
 The EEPROM (512 bytes) holds the immobiliser data, the VIN and the odometer
 among others.
 
-- **Read EEPROM** reads it into a project. With an EDC15 project in front you
-  are asked **Add to <project>** — a new branch of its ECU set, named
-  *EEPROM read <date>*: the flash of the version in front plus the EEPROM
-  just read — or **New project** (or **Export to file...** to save it
-  without opening it). Opened, the EEPROM editor then shows it (with the
+- **Read EEPROM** reads it into a project, with the same choices as a flash
+  read. With a project in front that already holds an EEPROM, **Add as a new
+  version** puts the read on top of that EEPROM's latest version and **Add as
+  a branch** starts a new branch from it (a menu picks the EEPROM when the
+  project holds several). **Add new binary to project** adds it as an EEPROM
+  of its own, linked to the EDC15 flash in front when that has no EEPROM yet.
+  **New project** opens it on its own, and **Export to file...** saves it
+  without opening it. Opened, the EEPROM editor then shows it (with the
   EDC15 module). The OVT Flasher saves the read as an `.ovt`
   project (or the raw 512 bytes).
 - **Write EEPROM...** asks for a 512-byte EEPROM file (`.bin`, `.eep`,
@@ -68,8 +71,19 @@ among others.
 
 Before writing, the confirmation shows what the EEPROM file contains: VIN,
 immobiliser on/off, immobiliser ID, SKC and odometer. Only the bytes that
-differ from the ECU's EEPROM are written; the EEPROM is then read back and
-compared, and the result is shown decoded.
+differ from the ECU's EEPROM are written (tick **Force full write** to send
+all 512 bytes regardless); the EEPROM is then read back and compared, and the
+result is shown decoded.
+
+When the EEPROM in front of the flasher has been edited (in the EEPROM editor,
+or in the hex editor), the confirmation also says how many bytes were edited
+since the EEPROM was read, or since the project's last flashed version (else its
+original), and asks whether to **Write only the changes** or **Write the whole
+EEPROM**. With only the changes, just those edited bytes are written, and only
+they are checked afterwards; every other byte of the ECU's EEPROM stays as it
+is, even where the file differs from it. Use it on the ECU the EEPROM was read
+from. The question is not asked when nothing was edited, for an EEPROM file you
+pick, or with the head unit (**Staged**) route.
 
 > An EEPROM from another ECU or car carries that car's immobiliser data.
 > Check the values in the confirmation before you answer **Yes**.

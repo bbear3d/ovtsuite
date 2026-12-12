@@ -108,12 +108,34 @@ def _apply(win, key: str) -> None:
         sync = getattr(win, "_sync_program_area", None)
         if sync is not None:
             sync()                          # every open ZF 6HP tab follows
+    elif key.startswith("units/"):
+        from . import units as _u
+        _u.reset()
+        refresh_units(win)
     elif key == "recent/max":
         try:
             win._rebuild_recent()
         except Exception:
             pass
 
+
+
+def refresh_units(win) -> None:
+    """Show every open table in the units now chosen (ovtsuite.units):
+    tables, their 3-D view and the tree's unit column."""
+    for ws in list(getattr(win, "workspaces", lambda: [])()):
+        m = getattr(ws, "model", None)
+        if m is not None and getattr(m, "entity", None) is not None:
+            try:
+                m.set_entity(m.entity, m.compare)
+            except RuntimeError:
+                continue
+        hook = getattr(ws, "units_changed", None)
+        if hook is not None:
+            try:
+                hook()
+            except RuntimeError:
+                pass
 
 
 class _FolderBox(QtWidgets.QWidget):
@@ -174,6 +196,9 @@ _ENABLED_BY = {
     "flash/trace_file": "flash/trace_on",
     "flash/trace_max_mb": "flash/trace_on",
     "flash/trace_keep": "flash/trace_on",
+    "log/trace_file": "log/trace_on",
+    "log/trace_max_mb": "log/trace_on",
+    "log/trace_keep": "log/trace_on",
 }
 
 
@@ -182,6 +207,9 @@ def _file_default(key: str) -> str:
     if key == "flash/trace_file":
         from .flash import flashtrace
         return flashtrace.default_path()
+    if key == "log/trace_file":
+        from .datalog import logtrace
+        return logtrace.default_path()
     return ""
 
 
@@ -342,6 +370,8 @@ class OptionsDialog(QtWidgets.QDialog):
             self._advanced(v)
         elif name == _opt.GENERAL:
             self._integration(v)
+        elif name == _opt.UNITS:
+            self._link_units()
         if name not in (_opt.TOOLBAR, SHORTCUTS_PAGE):
             v.addStretch(1)
         return w
@@ -393,6 +423,43 @@ class OptionsDialog(QtWidgets.QDialog):
         if help_text:
             widget.setToolTip(help_text.strip())
             form.addRow("", _note(help_text.strip()))
+
+    def _link_units(self) -> None:
+        """The Units page: a preset fills the quantities; changing one of
+        them shows the preset it now matches, else Custom."""
+        from . import units as _u
+        preset = self.widgets.get(_u.PRESET_KEY)
+        boxes = {q.key: self.widgets.get(_u.key_of(q.key))
+                 for q in _u.QUANTITIES}
+        if preset is None or None in boxes.values():
+            return
+        busy = []
+
+        def from_preset(*_a):
+            key = preset.currentData()
+            if busy or key == _u.CUSTOM:
+                return
+            busy.append(1)
+            try:
+                for q, unit in _u.preset_choices(key).items():
+                    boxes[q].setCurrentIndex(max(0, boxes[q].findData(unit)))
+            finally:
+                busy.pop()
+
+        def from_quantity(*_a):
+            if busy:
+                return
+            busy.append(1)
+            try:
+                key = _u.preset_of({q: b.currentData()
+                                    for q, b in boxes.items()})
+                preset.setCurrentIndex(max(0, preset.findData(key)))
+            finally:
+                busy.pop()
+        preset.currentIndexChanged.connect(from_preset)
+        for b in boxes.values():
+            b.currentIndexChanged.connect(from_quantity)
+        from_quantity()
 
     def _confirm_risky(self, box, o, on: bool) -> None:
         """Ticking an option that carries a risk asks first (default No)."""

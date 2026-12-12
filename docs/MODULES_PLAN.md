@@ -68,7 +68,7 @@ built app before. It adds about 6 to 14 MB depending on platform.
 There is one structural detector per platform:
 
 - EDC16: the CAFEAFFE descriptor.
-- EDC15: the V4.1 dataset signature.
+- EDC15: the EDC15 dataset signature.
 - ZF 6HP: the ident block or the shift-schedule family, with the EDC16 descriptor absent.
 - ZF 8HP: a block descriptor placing itself at a calibration base.
 - VDO: the layout anchors.

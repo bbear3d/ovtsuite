@@ -270,7 +270,8 @@ class CommandStack:
         self.revision += 1
         # The redo branch is being discarded; if the clean state lived there
         # it is no longer reachable by undoing.
-        if self._undone and self._clean is not None                 and any(c is self._clean for c in self._undone):
+        if self._undone and self._clean is not None \
+                and any(c is self._clean for c in self._undone):
             self._clean_lost = True
         self._undone.clear()
         if self._holding:
@@ -297,6 +298,24 @@ class CommandStack:
             if dropped is self._clean:
                 self._clean_lost = True
         return cmd
+
+    def discard(self, cmd: Command) -> bool:
+        """Drop ``cmd`` from the history without reverting it (a step whose
+        effect was taken back some other way). The clean mark moves to the
+        step before it when it was the mark."""
+        for i, c in enumerate(self._done):
+            if c is cmd:
+                del self._done[i]
+                if self._clean is cmd:
+                    self._clean = self._done[i - 1] if i else None
+                self.revision += 1
+                return True
+        for i, c in enumerate(self._undone):
+            if c is cmd:
+                del self._undone[i]
+                self.revision += 1
+                return True
+        return False
 
     def undo(self, binfile: BinaryFile) -> Optional[Command]:
         if not self._done:

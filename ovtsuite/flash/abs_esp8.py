@@ -34,7 +34,7 @@ WHAT IS KNOWN (solid -- derived from the firmware AND double-checked, not guesse
     (0x69C78/7C/80). This level unlocks NORMAL-session protected access
     (coding/adaptation, ReadDataByLocalId 0x21) -- NOT the raw memory dump.
 
-WHAT IS NOT YET PINNED (must come from a real ODIS ABS flash capture, exactly as
+WHAT IS NOT YET PINNED (must come from a real vendor-tool ABS flash capture, exactly as
 the Climatronic write path was recovered):
 * **Flash WRITE protocol.** requestDownload (0x34) here targets RAM at
   **0x400000** (a ~2 KB window), 4-byte aligned, uncompressed-only -- i.e. OBD
@@ -326,19 +326,19 @@ class AbsEsp8:
             done += s
         return bytes(image)
 
-    # -- write (scaffold; refuses until an ODIS capture provides the loader) --
+    # -- write (scaffold; refuses until a vendor-tool capture provides the loader) --
     def write_flash(self, *_a, **_k):
         """NOT IMPLEMENTED. OBD writing on this ESP8 uses the Bosch RAM-loader
         pattern: requestDownload (0x34) here targets RAM at 0x%06X (a ~%d-byte,
         4-byte-aligned, uncompressed-only window), i.e. you download a flash
         driver into RAM and it does the erase/program. The loader, the erase
         RoutineControl (0x31) local-id, the transfer cadence and the section
-        checksum are not in the application image -- capture a real ODIS ABS
+        checksum are not in the application image -- capture a real vendor-tool ABS
         flash (as was done for the Climatronic) to obtain them, then wire the
         0x34/0x36/0x37 + 0x31 sequence here.""" % (
             ABS_LOADER_RAM_BASE, ABS_LOADER_RAM_WINDOW)
         raise NotImplementedError(
-            "ABS flash write needs an ODIS capture for the RAM loader + "
+            "ABS flash write needs a vendor-tool capture for the RAM loader + "
             "erase/checksum protocol (see write_flash docstring).")
 
 

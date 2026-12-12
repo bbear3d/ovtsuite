@@ -351,3 +351,24 @@ def test_override_binary_detection_warns_only_when_ticked(win, monkeypatch):
     assert len(asked) == 2
     assert dlg.apply() and detect_override.enabled() is False
     dlg.reject()
+
+
+def test_the_units_page_links_its_preset_and_quantities(win):
+    from ovtsuite import units as U
+    from ovtsuite.gui_options import OptionsDialog
+    dlg = OptionsDialog(win, opt.UNITS)
+    preset = dlg.widgets[U.PRESET_KEY]
+    temp = dlg.widgets[U.key_of("temperature")]
+    speed = dlg.widgets[U.key_of("speed")]
+    assert preset.currentData() == "metric" and temp.currentData() == ""
+    preset.setCurrentIndex(preset.findData("us"))
+    assert temp.currentData() == "degF" and speed.currentData() == "mph"
+    preset.setCurrentIndex(preset.findData("uk"))
+    assert temp.currentData() == "" and speed.currentData() == "mph"
+    temp.setCurrentIndex(temp.findData("degF"))
+    assert preset.currentData() == U.CUSTOM          # no preset matches
+    dlg.accept()
+    U.reset()
+    assert U.label("deg C") == "°F" and U.label("km/h") == "mph"
+    assert opt.get(U.PRESET_KEY) == U.CUSTOM
+    U.reset()

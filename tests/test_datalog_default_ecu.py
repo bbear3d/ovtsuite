@@ -145,3 +145,23 @@ def test_each_controller_brings_back_its_own_transport():
     assert bar.select_module("ZF6HP")
     assert bar.can_rate.currentData() == 125000
     QtCore.QSettings(*branding.QSETTINGS).remove("conn/permod")
+
+
+@pytest.mark.skipif(not _g.HAVE_QT, reason="needs a working PySide6 QtWidgets")
+def test_a_j2534_device_can_be_told_to_skip_fast_init():
+    """A J2534 device's fast init can get no answer (the SM2 tries three times,
+    then falls back to 5-baud), so Disable Fast Init is the user's choice with
+    one too, not only on a serial cable."""
+    from ovtsuite.flash import j2534
+    bar = _bar()
+    bar.ecu_box.setCurrentIndex(bar.ecu_box.findText("EDC16"))
+    bar.port_box.blockSignals(True)
+    bar.port_box.clear()
+    bar.port_box.addItem("SM2 USB", j2534.Device("SM2 USB", "Scanmatik", "smj2534.dll", 32))
+    bar.port_box.setCurrentIndex(0)
+    bar.port_box.blockSignals(False)
+    bar._apply_fast_init_default()
+    assert bar.fast_disable_chk.isEnabled() and not bar.fast_disable_chk.isChecked()
+    assert bar.fast_init() is True                       # fast init first
+    bar.fast_disable_chk.setChecked(True)
+    assert bar.fast_init() is False                      # straight to the 5-baud init

@@ -3,15 +3,15 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Feature switches for the AI assistant and MCP clients.
+"""Function switches for the AI assistant and MCP clients.
 
-The same features as Tools > Feature switches (:mod:`ovtsuite.featureswitch`,
+The same features as Tools > Function switches (:mod:`ovtsuite.featureswitch`,
 the bundles coming from the platform's module): what each does, what the
 file holds now, and -- for a setting or values asked for -- the parameter
 changes in the form ``check_changes`` / ``propose_change`` take, so a change
 goes through the user's review like any other AI change. A feature that
 also edits tables or fault paths lists them; those parts are applied in the
-Feature switches window.
+Function switches window.
 """
 
 from __future__ import annotations
@@ -39,9 +39,9 @@ def _bundles(t):
 def _find(t, feature: str):
     bs = _bundles(t)
     if not bs:
-        raise ToolError("%s has no feature switches (EDC15 and EDC16 engine files "
+        raise ToolError("%s has no function switches (EDC15 and EDC16 engine files "
                         "with their module installed have them)" % t.handle
-                        if hasattr(t, "handle") else "no feature switches here")
+                        if hasattr(t, "handle") else "no function switches here")
     f = (feature or "").strip().lower()
     hit = [b for b in bs if b.id.lower() == f or b.title.lower() == f]
     if not hit:
@@ -74,7 +74,7 @@ def register(reg: Registry) -> None:
 
     @reg.tool("feature_switches",
               "The functions this engine ECU file can switch on and off as bundles of "
-              "calibration values (Tools > Feature switches): cruise control, A/C type, "
+              "calibration values (Tools > Function switches): cruise control, A/C type, "
               "EGR (on / cut when warm / off), DPF fault paths, smoke limiter by MAF or "
               "MAP, gearbox type and more -- each with its settings, what the file holds "
               "now per copy (dataset / coding variant), and its parameters' values and "
@@ -84,7 +84,7 @@ def register(reg: Registry) -> None:
                   "handle": H,
                   "feature": {"type": "string", "description": "A feature id or title "
                                                               "for its full detail."}}},
-              title="Feature switches")
+              title="Function switches")
     def feature_switches(ctx, handle, feature=None):
         t = ctx.workspace.get(handle)
         s = t.session
@@ -93,7 +93,7 @@ def register(reg: Registry) -> None:
         else:
             bs = _bundles(t)
             if not bs:
-                raise ToolError("%s has no feature switches (EDC15 / EDC16 engine files "
+                raise ToolError("%s has no function switches (EDC15 / EDC16 engine files "
                                 "with their module installed)" % handle)
         out = []
         for b in bs:
@@ -116,13 +116,13 @@ def register(reg: Registry) -> None:
         return {"features": out}
 
     @reg.tool("feature_switch_changes",
-              "Work out the parameter changes that set a feature switch: to one of its "
+              "Work out the parameter changes that set a function switch: to one of its "
               "settings ('state'), and/or to parameter values given by name ('values', "
               "raw stored values -- use the 'choices' feature_switches lists), on the "
               "copies named (default: all). Writes NOTHING: pass 'changes' to "
               "check_changes, then propose_change with your rationale. Tables and fault "
               "paths the setting also changes are listed under 'also_in_window': those "
-              "are applied in Tools > Feature switches, not by a proposal -- tell the "
+              "are applied in Tools > Function switches, not by a proposal -- tell the "
               "user so.",
               {"type": "object", "required": ["handle", "feature"], "properties": {
                   "handle": H,
@@ -132,7 +132,7 @@ def register(reg: Registry) -> None:
                   "values": {"type": "object", "description": "{parameter name: raw value}",
                              "additionalProperties": {"type": "integer"}},
                   "copies": {"type": "array", "items": {"type": "string"}}}},
-              title="Feature switch changes")
+              title="Function switch changes")
     def feature_switch_changes(ctx, handle, feature, state=None, values=None, copies=None):
         t = ctx.workspace.get(handle)
         s = t.session
@@ -186,4 +186,4 @@ def register(reg: Registry) -> None:
                 "next": ("nothing changed yet: check_changes with 'changes', then "
                          "propose_change" if out else "no parameter needs a change")
                 + ("; the tables / fault paths in 'also_in_window' are applied in "
-                   "Tools > Feature switches" if also else "")}
+                   "Tools > Function switches" if also else "")}

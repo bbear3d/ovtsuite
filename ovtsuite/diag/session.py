@@ -103,6 +103,13 @@ class ModuleSession(_diag.DiagSession):
             self._connect_can(is_stop)
         else:
             self._connect_kline(is_stop, probe=probe)
+            # A J2534 link that fell back from a fast init to the 5-baud init is on an
+            # ISO9141 channel that keeps the init's P3 55 ms / P1 20 ms on every request;
+            # the byte-stream link's channel (and a fast-init one) never had them.
+            # No-op on every other link.
+            tighten = getattr(self.k, "set_read_timing", None)
+            if tighten is not None:
+                tighten()
         self._identify()
         return self.baud
 

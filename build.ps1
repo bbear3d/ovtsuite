@@ -117,8 +117,11 @@
       logger    OVT Logger only         converter OVT Converter only
       diag      OVT Diag only (its own product; not part of 'tools')
       tools     all of these tools, no main app
-      j2534-driver   the J2534 USB driver add-on (packaging\j2534_driver;
-                        dist\module-installers\OVTSuite-J2534Driver-<version>-setup.exe)
+      j2534-driver   the J2534 USB driver add-on: Direct-USB (WinUSB) for an
+                        OpenPort 2.0 / SM2 and OVT-Suite's J2534 DLL for other programs
+                        (packaging\j2534_driver; dist\module-installers\OVTSuite-J2534Driver-
+                        <version>-setup.exe). Asked for alone, only the native DLLs and this
+                        installer are built (no app build); it needs MSYS2 for the DLLs.
     The tool installers ship the same build minus the other tools' launchers
     and the full modules (OVTSuite.exe included: every launcher starts it),
     install to their own folder, and upgrade/uninstall on their own, so they
@@ -175,6 +178,12 @@
     Re-run the dependency install even though the requirement list has not
     changed, upgrading each package to the newest version its pin allows.
 
+.PARAMETER BundleUsbDriver
+    Put the J2534 USB driver tasks (WinUSB for an OpenPort 2.0 / Scanmatik SM2,
+    and OVT-Suite's own J2534 DLL for other programs) back into the full and
+    the base installer. Off by default: they ship in their own add-on
+    (-Installers j2534-driver).
+
 .PARAMETER FastInstaller
     Compress the installer with lzma2/fast instead of lzma2/max: a larger
     setup.exe, built much faster. For testing installer changes, not releases.
@@ -203,6 +212,7 @@
     .\build.ps1 -BaseOnly -Installers base
     .\build.ps1 -Installers full,flasher,logger
     .\build.ps1 -Installers tools -FastInstaller
+    .\build.ps1 -Installers j2534-driver              # just the USB driver + J2534 add-on
     .\build.ps1 -FastInstaller
     .\build.ps1 -Update
     .\build.ps1 -InnoSetup 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -227,6 +237,7 @@ param(
     [switch]$Unsigned,
     [switch]$CodeSign,
     [switch]$Update,
+    [switch]$BundleUsbDriver,
     [switch]$FastInstaller,
     [switch]$RebuildInstallers,
     [switch]$HelpShots,
@@ -695,6 +706,37 @@ function Install-OwnBootloader {
     Write-Ok "own $Bits-bit bootloader built"
 }
 
+function Build-NativeJ2534 {
+    <#
+      Build tools\j2534drv (the native J2534 DLLs and the configurator) into
+      packaging\j2534_driver\native with mingw-w64 from MSYS2. Returns $true when
+      it was built; without MSYS2, or when build.sh fails, it warns and returns
+      $false (what is already in native\ is left as it is).
+    #>
+    $msysSh = 'C:\msys64\usr\bin\sh.exe'
+    $drvDir = Join-Path $Root 'tools\j2534drv'
+    if (-not (Test-Path -LiteralPath $msysSh)) {
+        Write-Step 'Skipping the native J2534 driver DLL (no MSYS2 at C:\msys64)'
+        return $false
+    }
+    Write-Step 'Building the native J2534 driver DLL (mingw-w64)'
+    try {
+        Push-Location $drvDir
+        # A bare sh.exe has no MSYS /usr/bin on PATH (dirname, mkdir, cp would be
+        # "not found"), so put it there for the run.
+        $oldPath = $env:PATH
+        $env:PATH = (Split-Path -Parent $msysSh) + ';' + $env:PATH
+        try { $code = Invoke-NativeStreaming $msysSh @('build.sh') }
+        finally { $env:PATH = $oldPath; Pop-Location }
+        if ($code -ne 0) { throw "build.sh failed ($code)" }
+        Write-Ok (Join-Path $Root 'packaging\j2534_driver\native')
+        return $true
+    } catch {
+        Write-Warn "native J2534 driver not built: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Find-InnoSetup {
     <#
       Locate ISCC.exe (the Inno Setup command-line compiler). Returns the path
@@ -770,6 +812,46 @@ if ($Clean) {
     foreach ($d in @($DistDir, $WorkDir, $EnvDir)) {
         if (Test-Path $d) { Clear-Tree $d; Write-Ok "removed $d" }
     }
+}
+
+# --------------------------------------------------------------------------
+# 0b. -Installers j2534-driver alone: only the USB driver add-on
+# --------------------------------------------------------------------------
+# The add-on (WinUSB for an OpenPort 2.0 / SM2, and OVT-Suite's J2534 DLL for other
+# programs) is no part of the app build: build the native DLLs and compile it, and
+# nothing else -- no Python, no freeze, no modules. It always needs the four native
+# files (/DRequireJ2534): an add-on without them would have nothing to register.
+if (@($Installers).Count -eq 1 -and $Installers[0] -eq 'j2534-driver') {
+    if ($NoInstaller) { throw '-Installers j2534-driver with -NoInstaller builds nothing' }
+    [void](Build-NativeJ2534)
+    $Iscc = Find-InnoSetup
+    if (-not $Iscc) { throw 'Inno Setup not found (install it, or pass -InnoSetup <path to ISCC.exe>)' }
+    $drvDir = Join-Path $Root 'packaging\j2534_driver'
+    $drvVer = (Get-Content -Raw -LiteralPath (Join-Path $drvDir 'VERSION')).Trim()
+    $outDir = Join-Path $DistDir 'module-installers'
+    $name = "OVTSuite-J2534Driver-$drvVer-setup"
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    $isccArgs = @("/DDriverVersion=$drvVer", "/DSourceDir=$drvDir", "/DOutputDir=$outDir",
+                  "/DOutputName=$name", '/DRequireJ2534',
+                  "/DSetupCompression=$(if ($FastInstaller) { 'lzma2/fast' } else { 'lzma2/max' })")
+    if ($CodeSign -or $env:OVT_CODESIGN_ARGS) {
+        $SignTool = Find-SignTool
+        if (-not $env:OVT_CODESIGN_ARGS) { throw '-CodeSign needs $env:OVT_CODESIGN_ARGS (see the help)' }
+        if (-not $SignTool) { throw '-CodeSign: signtool.exe not found (install the Windows SDK or set OVT_SIGNTOOL)' }
+        $signArgs = @($env:OVT_CODESIGN_ARGS -split '\s+' | Where-Object { $_ })
+        $isccArgs += @('/DSignTool=ovtsign',
+                       ('/Sovtsign=$q' + $SignTool + '$q sign ' + ($signArgs -join ' ') + ' $f'))
+    }
+    Write-Step "Building installer: j2534-driver $drvVer"
+    Write-Ok $Iscc
+    $code = Invoke-NativeStreaming $Iscc ($isccArgs + @((Join-Path $Root 'packaging\j2534_driver_installer.iss')))
+    if ($code -ne 0) { throw "ISCC failed on the J2534 driver add-on (exit $code)" }
+    # an older version's installer goes
+    Get-ChildItem -LiteralPath $outDir -Filter 'OVTSuite-J2534Driver-*-setup.exe' |
+        Where-Object { $_.Name -ne "$name.exe" } | Remove-Item -Force
+    Write-Step 'Done'
+    Write-Ok (Join-Path $outDir "$name.exe")
+    exit 0
 }
 
 # --------------------------------------------------------------------------
@@ -1292,28 +1374,7 @@ if (-not $OneFile) {
 # mingw64 for the 64-bit one when installed). The installer ships what lands in
 # packaging\j2534_driver\native; without MSYS2 the installer simply leaves the files out
 # (its J2534 drivers task then has no DLL to register). Never a failed build.
-if (-not $OneFile) {
-    $msysSh = 'C:\msys64\usr\bin\sh.exe'
-    $drvDir = Join-Path $Root 'tools\j2534drv'
-    if (Test-Path -LiteralPath $msysSh) {
-        Write-Step 'Building the native J2534 driver DLL (mingw-w64)'
-        try {
-            Push-Location $drvDir
-            # A bare sh.exe has no MSYS /usr/bin on PATH (dirname, mkdir, cp would be
-            # "not found"), so put it there for the run.
-            $oldPath = $env:PATH
-            $env:PATH = (Split-Path -Parent $msysSh) + ';' + $env:PATH
-            try { $code = Invoke-NativeStreaming $msysSh @('build.sh') }
-            finally { $env:PATH = $oldPath; Pop-Location }
-            if ($code -ne 0) { throw "build.sh failed ($code)" }
-            Write-Ok (Join-Path $Root 'packaging\j2534_driver\native')
-        } catch {
-            Write-Warn "native J2534 driver not built: $($_.Exception.Message)"
-        }
-    } else {
-        Write-Step 'Skipping the native J2534 driver DLL (no MSYS2 at C:\msys64)'
-    }
-}
+if (-not $OneFile) { Build-NativeJ2534 | Out-Null }
 
 # --------------------------------------------------------------------------
 # 5c. Modules installed into the build: dist\OVTSuite\modules (so the built
@@ -1462,16 +1523,19 @@ if ($NoInstaller) {
                           ('/Sovtsign=$q' + $SignTool + '$q sign ' + ($signArgs -join ' ') + ' $f'))
         }
         # every installer to build: script, setup name, launchers it needs, defines
+        $UsbDrvDefs = if ($BundleUsbDriver) { @('/DBundleUsbDriver') } else { @() }
         $Jobs = @()
         foreach ($which in $Installers) {
             switch ($which) {
                 'full' {
-                    $defs = @() + $AddonDefs + $FtdiDefs
+                    $defs = @() + $AddonDefs + $FtdiDefs + $UsbDrvDefs
                     if (-not $BaseOnly -and (Test-Path $FullInc)) { $defs += "/DModulesInclude=$FullInc" }
                     $Jobs += ,@('full', 'installer.iss', "OVTSuite-$AppVersion-setup", $AllExes, $defs, $Built, $DistDir)
                 }
+                # the J2534 USB driver is its own add-on unless -BundleUsbDriver
+                # (packaging\installer.iss includes addon_usbdriver.iss only then)
                 'base' {
-                    $Jobs += ,@('base', 'installer.iss', "OVTSuite-Base-$AppVersion-setup", $AllExes, (@() + $AddonDefs + $FtdiDefs), $Built, $DistDir)
+                    $Jobs += ,@('base', 'installer.iss', "OVTSuite-Base-$AppVersion-setup", $AllExes, (@() + $AddonDefs + $FtdiDefs + $UsbDrvDefs), $Built, $DistDir)
                 }
                 { $_ -in @('modules', 'modules-checksum') } {
                     $variant = if ($which -eq 'modules') { 'full' } else { 'checksum' }
@@ -1505,7 +1569,7 @@ if ($NoInstaller) {
                     $drvVer = (Get-Content -Raw -LiteralPath (Join-Path $drvDir 'VERSION')).Trim()
                     $Jobs += ,@('j2534-driver', 'j2534_driver_installer.iss',
                                 "OVTSuite-J2534Driver-$drvVer-setup", @(),
-                                @("/DDriverVersion=$drvVer"), $drvDir, $ModuleInstallers)
+                                @("/DDriverVersion=$drvVer", '/DRequireJ2534'), $drvDir, $ModuleInstallers)
                     if (Test-Path -LiteralPath $ModuleInstallers) {
                         Get-ChildItem -LiteralPath $ModuleInstallers -Filter 'OVTSuite-J2534Driver-*-setup.exe' |
                             Where-Object { $_.Name -ne "OVTSuite-J2534Driver-$drvVer-setup.exe" } |

@@ -39,7 +39,8 @@
                     it looks for a plugged-in cable by itself (asks for administrator
                     rights itself)
 
-  -Only openport|sm2  act on that kind of device only (default all)
+  -Only openport|sm2|bdm100  act on that kind of device only (default: OpenPort and SM2;
+                      a BDM-100 is only touched when named)
   -Id <instance id>   act on that one device only (the DEVICE line's second field)
   -Out <file>         also write the lines below to this file (the installer reads it).
 
@@ -71,7 +72,7 @@
 param(
     [ValidateSet('status', 'install', 'remove', 'manage')][string]$Action = 'status',
     [switch]$Replace,
-    [ValidateSet('all', 'openport', 'sm2')][string]$Only = 'all',
+    [ValidateSet('all', 'openport', 'sm2', 'bdm100')][string]$Only = 'all',
     [string]$Id = '',
     [string]$Out = ''
 )
@@ -85,7 +86,10 @@ $script:Results = @()
 # maker's J2534 entry is taken out while the cable is overridden (see below).
 $Devices = @(
     [pscustomobject]@{ Kind = 'openport'; Name = 'OpenPort 2.0';  VidPid = 'VID_0403&PID_CC4D'; Serial = $true;  Tactrix = $true;  SetAside = $true  },
-    [pscustomobject]@{ Kind = 'sm2';      Name = 'Scanmatik SM2'; VidPid = 'VID_20A2&PID_0001'; Serial = $false; Tactrix = $false; SetAside = $false }
+    [pscustomobject]@{ Kind = 'sm2';      Name = 'Scanmatik SM2'; VidPid = 'VID_20A2&PID_0001'; Serial = $false; Tactrix = $false; SetAside = $false },
+    # A BDM-100 (FTDI bridge, private VID/PID; the maker's driver is 32-bit only). OptIn: only
+    # -Only bdm100 touches it, so the installers' "all" runs stay OpenPort / SM2.
+    [pscustomobject]@{ Kind = 'bdm100';   Name = 'BDM-100';       VidPid = 'VID_0311&PID_1967'; Serial = $false; Tactrix = $false; SetAside = $false; OptIn = $true }
 )
 $ClassRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class'
 # What each overridden device was on, so a restore can be checked (one value per instance id,
@@ -137,7 +141,7 @@ function Get-DeviceList {
             $cls = ''
             if ($p.PSObject.Properties['ClassGUID'] -and $p.ClassGUID) { $cls = "$($p.ClassGUID)" }
             $list += [pscustomobject]@{ Id = $id; Kind = $dev.Kind; Name = $dev.Name; Serial = $dev.Serial;
-                                        Tactrix = $dev.Tactrix; SetAside = $dev.SetAside; Present = [bool]$present[$id.ToUpper()];
+                                        Tactrix = $dev.Tactrix; SetAside = $dev.SetAside; OptIn = [bool]$dev.OptIn; Present = [bool]$present[$id.ToUpper()];
                                         State = $state; Service = $svc; Inf = $inf; Class = $cls }
         }
     }
@@ -148,6 +152,7 @@ function Get-DeviceList {
 function Select-Targets($list) {
     $l = @($list)
     if ($Only -ne 'all') { $l = @($l | Where-Object { $_.Kind -eq $Only }) }
+    else { $l = @($l | Where-Object { -not $_.OptIn }) }
     if ($Id) { $l = @($l | Where-Object { $_.Id -ieq $Id }) }
     return $l
 }

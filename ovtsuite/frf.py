@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 r'''VAG "FRF" flash-container support -- read-only extraction of the file
-format modern ODIS/GFF-era VAG diagnostic tools use to deliver flash
+format modern GFF-era VAG diagnostic tools use to deliver flash
 software. Built for the SAME ZF 6HP TCUs OVT-Suite already talks to live
 over CAN (:mod:`ovtsuite.flash.zf6hp`) and stores as ``.sgo``
 (:mod:`ovtsuite.sgo`) -- this is a THIRD delivery format for the same

@@ -55,7 +55,7 @@ has unsaved changes.
 | Switch tabs | Click it, or **View > Next tab** / **Previous tab** (Ctrl+Tab / Ctrl+Shift+Tab). |
 | Find a tab when they no longer all fit | The **▾** button beside the **+** lists every open tab. |
 | Reorder tabs | Drag them. |
-| Close a tab | Its **×**, a middle-click on it, or **File > Close tab** (Ctrl+W). |
+| Close a tab | Its **×**, a middle-click on it, **Close tab** on its right-click menu, or **File > Close tab** (Ctrl+W). |
 | Close a whole project | **File > Close project**. |
 
 An imported binary opens in a **new tab**. **File > Import > Into a new

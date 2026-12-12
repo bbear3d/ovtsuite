@@ -87,7 +87,7 @@ SID_RESET = 0x11
 SID_CLEAR_DTC = 0x14
 SID_READ_DTC = 0x19
 SID_READ_DATA = 0x22
-SID_WRITE_DATA = 0x2E       # writeDataByIdentifier (ODIS pre-flash fingerprint)
+SID_WRITE_DATA = 0x2E       # writeDataByIdentifier (the vendor tool's pre-flash fingerprint)
 SID_READ_MEM = 0x23
 SID_SECURITY = 0x27
 SID_COMM_CONTROL = 0x28
@@ -722,7 +722,7 @@ class EcuResponder:
         # routineControl positive: echo sub + routineId + a routineStatusRecord
         # byte. For 0x0202 that byte reports the resident-vs-supplied checksum
         # verdict (0x00 match, 0x01 mismatch); for the others 0x00 = completed.
-        # ODIS aborts an erase whose reply lacks the status record, so every
+        # The vendor tool aborts an erase whose reply lacks the status record, so every
         # routine reply carries one.
         return bytes([SID_ROUTINE | POS, sub, req[2], req[3], status])
 

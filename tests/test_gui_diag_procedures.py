@@ -618,3 +618,38 @@ def test_procedure_dialog_still_runs_a_procedure(app):
     dlg3.stop_btn.click()
     out3["thread"].join(5)
     assert out3["result"].status == "cancelled"
+
+
+def test_the_timing_graph_procedure_opens_and_draws_its_plot_on_the_page(page, app):
+    """The bundled TDI timing graph reads ``until done``: its card must build
+    (it once raised on the length), and the run draws block 000 as a plot
+    inside the manual's window."""
+    from ovtsuite.diag import defs as D
+    res = D.Resolver(D.load_packs([D.bundled_dir()], "bundled"))
+    doc = next(dict(r.entry) for r in res.procedures(None) if r.entry.get("id") == "procedure.engine.ve-timing-idle")
+    page.set_procedures(DOCS + [doc], ORIGINS, None)
+    page.select(doc["id"])
+    live_card = next(c for c in page.step_cards if c.spec.kind == "live")
+    assert live_card.spec.title == "Timing at idle (block 000)"
+    assert G.procedure_cards({"steps": [{"live": {"group": 0, "seconds": "until done"}}]})[0].sub \
+        == "Group 000 until you press Finish."
+    sess = fake_session(rpm=800.0)
+    raw = bytes([41, 40, 0, 20, 90, 200, 50, 100, 150, 90])
+    cell = types.SimpleNamespace(decoded=(800.0, "rpm", "800 rpm"), fid=1, a=2, b=3)
+    sess.read_group_full = lambda g: (types.SimpleNamespace(available=True, cells=None, raw=raw) if g == 0
+                                      else types.SimpleNamespace(available=True, cells=[cell], raw=None))
+    sess.ident = None
+    prompter = page.begin_run(doc)
+    out = run_engine(doc, prompter, sess)
+    for _ in range(6):
+        assert pump(app, lambda: page._mode in ("show", "choose", "confirm", "live"))
+        if page._mode == "live":
+            break
+        page.run_btn.click()
+    assert page._mode == "live"
+    assert pump(app, lambda: len(page._prompt.plot.points) > 1)
+    plot = page._prompt.plot
+    assert plot.isVisibleTo(page) and plot.band is not None
+    page.run_btn.click()                                     # Finish
+    assert pump(app, lambda: page._mode == "show")
+    page.abort()

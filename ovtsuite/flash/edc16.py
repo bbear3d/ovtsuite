@@ -845,6 +845,11 @@ class Edc16Flash:
             self.log("Requesting security access (read)...")
             self._lvl3_auth()
         self._establish_session(0x86, speed, allow_fast, _prepare, is_stop)
+        # a J2534 slow-init (ISO9141) channel keeps the init's P3/P1 waits,
+        # 75 ms on every upload block: drop them (a no-op on any other link)
+        read_timing = getattr(self.k, "set_read_timing", None)
+        if read_timing is not None:
+            read_timing()
         # remembered so a mid-read reconnect (_reconnect_for_read) can redo
         # exactly this same open, not just the very first one
         self._read_speed, self._read_allow_fast = speed, allow_fast
@@ -926,6 +931,9 @@ class Edc16Flash:
             if not r:
                 raise KLineError("readMemoryByAddress: no response")
             j = _index_of_pair(r, 0x7F, 0x23)
+            k0 = bytes(r).find(b"c")
+            if j >= 0 and 0 <= k0 < j:
+                j = -1       # the 7F 23 is flash data after the positive reply
             if j >= 0:
                 nrc = r[j + 2] if j + 2 < len(r) else 0
                 if nrc == 0x78 and time.time() < deadline:
@@ -1505,7 +1513,7 @@ class Edc16Flash:
 
     def _poll_checksum(self):
         # 0x31 C5 STARTS a checksum routine; the verdict comes from polling 0x33 C5
-        # -> 73 C5 <status> (status 0 = match, nonzero = mismatch).  ODIS polls this
+        # -> 73 C5 <status> (status 0 = match, nonzero = mismatch).  The vendor tool polls this
         # after EVERY block (capture 2026-09-24: 31 C5 -> 71 C5 -> 33 C5 -> 73 C5 00),
         # and it answered on the first poll.  7F 33 22/23 = still computing; silence
         # (KLineTimeout on the coupled transport) = ECU busy -> keep polling.  The
@@ -1561,9 +1569,9 @@ class Edc16Flash:
     def _verify_block(self, start, end, checksum):
         # 0x31 C5 STARTS a checksum routine -- 71 C5 means "started", NOT the
         # verdict.  The verdict comes from polling 0x33 C5 -> 73 C5 <status>, which
-        # ODIS does after every block (capture 2026-09-24).  Polling is REQUIRED,
+        # the vendor tool does after every block (capture 2026-09-24).  Polling is REQUIRED,
         # not optional: the ECU allows one active routine at a time, so the C5
-        # routine MUST be drained (33 C5 -> 73 C5) before the next block'"'"'s 31 C4
+        # routine MUST be drained (33 C5 -> 73 C5) before the next block's 31 C4
         # erase.  The old code returned at 71 C5 without polling, leaving the routine
         # active; the following erase then collided with it and the ECU went dead
         # silent for 180 s (bench 2026-09-24, boot -> program).
@@ -1722,7 +1730,7 @@ class Edc16Flash:
         # Honour the max TransferData block length the ECU declares in the byte
         # after the 0x74 positive response (e.g. "74 FD" -> 0xFD).  Bosch
         # internal-flash (MPC) loaders require every 0x36 block to EQUAL this max;
-        # a short block is rejected with NRC 0x74 (illegalByteCount).  ODIS sends
+        # a short block is rejected with NRC 0x74 (illegalByteCount).  The vendor tool sends
         # 0xFD-sized (252-data) blocks for every region incl. the MPC at 0x404000;
         # our old fixed 0xF8 (248) worked on the lenient program loader but was
         # refused by the MPC loader.  Fall back to the module default if absent.
@@ -1777,7 +1785,7 @@ class Edc16Flash:
         if _contains(r, 0x7F, 0x31) and not _contains(r, 0x7F, 0x31, 0x78):
             raise KLineError("EDC16 erase rejected: %s" % r.hex())
         # Completion poll (0x33 C4 -> 0x73 C4 when done, 7F 33 23 while in progress,
-        # SILENCE while the ECU is too busy to answer).  Worst case from the ODIS
+        # SILENCE while the ECU is too busy to answer).  Worst case from the vendor tool
         # capture is the boot erase at ~61 s; the oversized program erase runs long
         # too.  Keep polling through KLineTimeouts until 0x73 C4 or the deadline;
         # each poll keeps the session alive when the ECU is responsive, and a
@@ -1833,7 +1841,7 @@ class Edc16Flash:
         n = len(data)
         # Data bytes per 0x36 frame = (ECU max block length) - 1 (the 0x36 SID).
         # The ECU set _max_block_len from the preceding 0x34 response; match it
-        # exactly (ODIS-identical), falling back to the module default. All blocks
+        # exactly (identical to the vendor tool's), falling back to the module default. All blocks
         # are full-size except the final remainder.
         maxlen = self._max_block_len or (_TRANSFER_CHUNK + 1)
         data_per = max(1, maxlen - 1)
@@ -1863,7 +1871,7 @@ class Edc16Flash:
         self._send(bytes([0x02, 0x83, 0x00]))
         self._read_response()
         time.sleep(0.03)
-        # ODIS-observed setParameters values for this family (was 00 FF 00 FF 00).
+        # vendor-tool-observed setParameters values for this family (was 00 FF 00 FF 00).
         self._send(bytes([0x07, 0x83, 0x03, 0x00, 0x38, 0x00, 0x14, 0x00]))
         r = self._read_response()
         if not _contains(r, 0xC3, 0x03):

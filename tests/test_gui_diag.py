@@ -244,7 +244,7 @@ def test_keepalive_idle_by_transport_and_protocol():
             self.protocol = protocol
     assert keepalive_idle(S("can", "kwp2000")) == 0.6
     assert keepalive_idle(S("kline", "kw1281")) == 0.5
-    assert keepalive_idle(S("kline", "kwp2000")) == 2.0
+    assert keepalive_idle(S("kline", "kwp2000")) == 0.9
     assert keepalive_idle(S("uds", "uds")) == 1.0
 
 
@@ -599,3 +599,192 @@ def test_all_known_addresses_is_open_the_first_time_and_remembers_how_it_was_lef
         assert not w.rail.known_head.isChecked()
     finally:
         w.close()
+
+
+# ------------------------------- an EDC15's raw block 0 and its adaptation channels
+class _Edc15Session(_PollSession):
+    """Block 0 as a real EDC15 (038906012CP, engine off) sends it; channel
+    values as the module sends them."""
+    RAW = bytes.fromhex("00260000 5cbecc00 2cff".replace(" ", ""))
+    kwp = uds = None
+
+    def read_group_full(self, g):
+        from ovtsuite.diag.kw1281 import GroupReading
+        if g == 0:
+            return GroupReading(group=0, raw=self.RAW)
+        return super().read_group_full(g)
+
+    def adaptation_read(self, ch):
+        from ovtsuite.diag.kw1281 import Adaptation
+        return Adaptation(channel=ch, value={1: 0x7FDA, 3: 0x83E8}.get(ch, 0x8000), cells=[], raw=b"")
+
+
+def _edc15_window(app, part="038906012CP"):
+    from ovtsuite.diag.model import ModuleInfo
+    w = _window(app)
+    w._modules = [ModuleInfo(addr="01", name="Engine", protocol="kw1281", transport="kline", part=part,
+                             platform="edc15", reached=True)]
+    live = _RotLive(_Edc15Session())
+    live.protocol = "kw1281"
+    w._lives["01"] = live
+    w.rail.select("01")
+    return w, live
+
+
+def test_basic_settings_group_0_shows_the_ten_bytes_as_values(app):
+    w, live = _edc15_window(app)
+    try:
+        w.basic_group.setValue(0)
+        w.tabs.setCurrentWidget(w._pages["Basic settings"])
+        assert [op for op, _f in live.queue] == ["basic_view"]
+        _take(live, w)
+        t = w.basic_cells
+        rows = [[t.item(r, c).text() for c in range(4)] for r in range(t.rowCount())]
+        assert len(rows) == 10
+        assert rows[1][:2] == ["000.2", "Start of injection"] and rows[1][2].startswith("0.0 deg") and rows[1][3] == "26"
+        assert rows[4][1] == "Intake manifold pressure" and rows[4][2] == "939 mbar"
+        # the basic-setting mode (block 0x11) shows the same
+        w._on_basic((0, _Edc15Session().read_group_full(0), []))
+        assert t.rowCount() == 10 and t.item(0, 1).text() == "Engine speed"
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_basic_settings_group_0_of_an_unknown_ecu_shows_the_bytes_numbered(app):
+    w, live = _edc15_window(app, part="038906019GQ")             # a unit-injector EDC15: other meanings
+    try:
+        w.tabs.setCurrentWidget(w._pages["Basic settings"])
+        _take(live, w)
+        t = w.basic_cells
+        assert t.rowCount() == 10
+        assert [t.item(2, c).text() for c in range(4)] == ["000.3", "Byte 3", "0", "00"]
+        assert [t.item(4, c).text() for c in range(4)] == ["000.5", "Byte 5", "92", "5C"]
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_adaptation_reads_the_new_channel_when_the_channel_changes(app):
+    w, live = _edc15_window(app)
+    try:
+        w.tabs.setCurrentWidget(w._pages["Adaptation"])
+        assert [op for op, _f in live.queue] == ["adapt_poll"]
+        _take(live, w)
+        assert w.adapt_current.text() == "Channel 000: 32768  (0x8000)"
+        w.adapt_ch.setValue(3)                                       # a read for channel 0 is not on the way
+        assert w.adapt_current.text() == "Channel 003: ..."          # the old channel's value is gone
+        assert [op for op, _f in live.queue] == ["adapt_poll"]
+        _take(live, w)
+        assert w.adapt_current.text() == "Channel 003: 33768  (0x83E8)"
+        # channel changed while a read is on the way: that read is dropped and the new one follows at once
+        w._poll_kick()
+        assert len(live.queue) == 1
+        w.adapt_ch.setValue(1)
+        assert len(live.queue) == 1                                   # still the read for channel 3
+        _take(live, w)
+        assert [op for op, _f in live.queue] == ["adapt_poll"]        # no 250 ms wait
+        _take(live, w)
+        assert w.adapt_current.text() == "Channel 001: 32730  (0x7FDA)"
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_a_refused_adaptation_channel_says_so_and_a_login_reads_it_again(app):
+    w, live = _edc15_window(app)
+    try:
+        w.tabs.setCurrentWidget(w._pages["Adaptation"])
+        live.queue.clear()
+        w._poll_inflight.discard("adapt_poll")
+        w.adapt_ch.setValue(3)                                       # the read for channel 3 is posted...
+        assert [op for op, _f in live.queue] == ["adapt_poll"]
+        live.queue.clear()
+        w._live_failed(live, "adapt_poll", "module refused block 0x21")      # ...and refused
+        assert "refused" in w.adapt_current.text() and "log in" in w.adapt_current.text()
+        assert w.adapt_cells.rowCount() == 0 and not w._poll_on["adapt_poll"]
+        w._on_login(True)
+        assert [op for op, _f in live.queue] == ["adapt_poll"]
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_a_refusal_for_the_channel_just_left_does_not_stop_the_new_channel(app):
+    """Channel 0 is refused; the user has already picked channel 3 when the
+    refusal arrives. It must neither stop the page's reads nor be shown
+    against channel 3: the new channel is read at once."""
+    w, live = _edc15_window(app)
+    try:
+        w.tabs.setCurrentWidget(w._pages["Adaptation"])
+        assert [op for op, _f in live.queue] == ["adapt_poll"]       # channel 0 is on its way
+        live.queue.clear()
+        w.adapt_ch.setValue(3)
+        assert not live.queue                                         # one read at a time: it waits
+        w._live_failed(live, "adapt_poll", "module refused block 0x21")
+        assert w._poll_on["adapt_poll"]
+        assert [op for op, _f in live.queue] == ["adapt_poll"]       # the new channel, at once
+        assert "refused" not in w.adapt_current.text()
+        _take(live, w)
+        assert w.adapt_current.text() == "Channel 003: 33768  (0x83E8)"
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_the_value_box_follows_the_channel_read_unless_the_user_typed(app):
+    w, live = _edc15_window(app)
+    try:
+        w.tabs.setCurrentWidget(w._pages["Adaptation"])
+        w.adapt_ch.setValue(3)
+        live.queue.clear()
+        w._poll_inflight.clear()
+        w._poll_kick()
+        _take(live, w)
+        assert w.adapt_val.value() == 33768                           # the value read, ready for Test / Save
+        w.adapt_ch.setValue(1)
+        w._poll_inflight.clear()
+        live.queue.clear()
+        w._poll_kick()
+        _take(live, w)
+        assert w.adapt_val.value() == 32730
+        w.adapt_val.setValue(32800)                                   # the user types a value for channel 1
+        w._poll_inflight.clear()
+        w._poll_kick()
+        _take(live, w)
+        assert w.adapt_val.value() == 32800 and "32730" in w.adapt_current.text()    # kept; the read still shows
+        w.adapt_ch.setValue(3)                                        # another channel: its own value again
+        w._poll_inflight.clear()
+        live.queue.clear()
+        w._poll_kick()
+        _take(live, w)
+        assert w.adapt_val.value() == 33768
+    finally:
+        w._lives.clear()
+        w.close()
+
+
+def test_session_and_job_threads_run_held_to_prompt_timing(app):
+    """A live session (and a scan job) runs under the realtime session of the
+    flasher and with the short thread-switch interval, and puts both back."""
+    import sys
+    from ovtsuite import realtime
+    from ovtsuite.diag import gui_diag as G
+    before = sys.getswitchinterval()
+    seen = []
+
+    def probe(self=None):
+        seen.append((sys.getswitchinterval(), realtime.describe()["sessions"]))
+
+    live = G.LiveSession(None, "kline", {"addr": "01"}, None, "", 500000)
+    live._run_session = lambda: probe()
+    live.run()
+    job = G._Worker(lambda ctx: None)
+    job._run_job = lambda: probe()
+    job.run()
+    assert [s[1] for s in seen] == [1, 1] and all(s[0] <= 0.0005 for s in seen)
+    assert sys.getswitchinterval() == before and realtime.describe()["sessions"] == 0
+    live._run_session = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(RuntimeError):
+        live.run()
+    assert sys.getswitchinterval() == before and realtime.describe()["sessions"] == 0

@@ -84,6 +84,7 @@ class Refused(Exception):
 
 @dataclass
 class Adaptation:
+    """An adaptation answer: ``value`` is the module's 16-bit value as sent."""
     channel: int
     value: int
     cells: List[_diag.Cell] = field(default_factory=list)   # the measuring values some ECUs append
@@ -154,16 +155,25 @@ class Kw1281Commands:
         return ok
 
     # ---------------------------------------------------------- adaptation
-    def _adaptation(self, payload) -> Adaptation:
-        blk = self._exchange(payload, BT_ADAPT_RESP)
+    def _adaptation(self, payload, sent: Optional[int] = None) -> Adaptation:
+        """One adaptation exchange. A test or a save (``sent``: the value
+        written) may be answered by a plain ACK instead of an ``E6`` block, as
+        an EDC15 answers a save: the answer is then the value that was sent."""
+        blk = self._exchange(payload)
+        if sent is not None and _title(blk) == BT_ACK:
+            return Adaptation(channel=payload[1], value=sent, raw=b"")
+        if _title(blk) != BT_ADAPT_RESP:
+            raise KLineError("KW1281: expected block 0x%02X, got 0x%02X" % (BT_ADAPT_RESP, _title(blk)))
         body = _body(blk)
         if len(body) < 3:
             raise KLineError("KW1281: short adaptation response (%d bytes)" % len(body))
         cells = []
         tail = body[3:]
-        if len(tail) >= 3 and len(tail) % 3 == 0:
+        # an EDC15 follows the value with one lead byte (0xE7) and four measuring
+        # cells; others append bare cells
+        if len(tail) >= 3 and len(tail) % 3 in (0, 1):
             try:
-                cells = _diag.parse_cells(tail, drop_echo=False)
+                cells = _diag.parse_cells(tail, drop_echo=True)
             except Exception:
                 cells = []
         return Adaptation(channel=body[0], value=(body[1] << 8) | body[2], cells=cells, raw=body)
@@ -172,11 +182,11 @@ class Kw1281Commands:
         return self._adaptation([BT_ADAPT_READ, channel & 0xFF])
 
     def adaptation_test(self, channel: int, value: int) -> Adaptation:
-        return self._adaptation([BT_ADAPT_TEST, channel & 0xFF, (value >> 8) & 0xFF, value & 0xFF])
+        return self._adaptation([BT_ADAPT_TEST, channel & 0xFF, (value >> 8) & 0xFF, value & 0xFF], sent=value)
 
     def adaptation_save(self, channel: int, value: int, wsc: int) -> Adaptation:
         return self._adaptation([BT_ADAPT_SAVE, channel & 0xFF, (value >> 8) & 0xFF, value & 0xFF,
-                                 (wsc >> 16) & 0xFF, (wsc >> 8) & 0xFF, wsc & 0xFF])
+                                 (wsc >> 16) & 0xFF, (wsc >> 8) & 0xFF, wsc & 0xFF], sent=value)
 
     # -------------------------------------------------------------- coding
     def set_coding(self, coding: int, wsc: int) -> Tuple[bool, List[bytes]]:

@@ -42,6 +42,8 @@ from ..flash.gui_flash import (list_ports, kline_devices, is_j2534, open_j2534,
 from . import derived as _derived
 from . import fastnotes as _fn
 from . import logfile as _lf
+from . import logtrace as _logtrace
+from .. import units as _units
 from .channels import ChannelNamer
 from . import msbcatalogue as _msbcat
 from .gui_presets import UserPresetDialog
@@ -188,7 +190,7 @@ PALETTE = [QtGui.QColor(c) for c in ("#1f77b4", "#d62728", "#2ca02c", "#ff7f0e",
                                       "#8c564b", "#e377c2", "#17becf", "#bcbd22", "#7f7f7f")]
 
 
-def kline_over_j2534(dev, ecu, fast_init, log):
+def kline_over_j2534(dev, ecu, fast_init, log, on_trace=None):
     """The K-line link for ``ecu`` on an opened J2534 device.
 
     EDC15 speaks KW1281, which acknowledges every byte with its complement:
@@ -198,17 +200,51 @@ def kline_over_j2534(dev, ecu, fast_init, log):
     message link carries."""
     if ecu == "EDC15":
         from ..flash.kline_j2534_raw import J2534RawKLine
-        return J2534RawKLine(dev, baud=_diag.EDC15_BAUD, log=log)
+        return J2534RawKLine(dev, baud=_diag.EDC15_BAUD, log=log, on_trace=on_trace)
     if ecu == "Aisin TRx":
         # The 09D (KWP2000) takes only a 5-baud init, and its replies reach the
         # byte-stream link (loopback off, K-line only) but not the message link.
         from ..flash.kline_j2534_raw import J2534RawKLine
-        return J2534RawKLine(dev, baud=10400, log=log)
+        return J2534RawKLine(dev, baud=10400, log=log, on_trace=on_trace)
     from ..flash.kline_j2534 import J2534KLine
-    return J2534KLine(dev, log=log, fast_init=fast_init)
+    return J2534KLine(dev, log=log, fast_init=fast_init, on_trace=on_trace)
 
 
 # ------------------------------------------------------------ thread lifetime
+class _traced:
+    """``with _traced(worker, title):`` -- the worker's connection, traced to
+    the logging trace file while Tools > Options > Logger has it on: its
+    ``_wire`` hooks get the trace for the links it opens, and its status and
+    failure messages become the trace's comment lines. Closed (the bridge's
+    frames merged in) when the block ends, after the worker has closed its
+    link and device. Off: nothing happens."""
+
+    def __init__(self, worker, title):
+        self.w, self.title = worker, title
+        self._slots = ()
+
+    def __enter__(self):
+        w = self.w
+        w._wire = _logtrace.Hooks(_logtrace.begin(self.title, w.status.emit))
+        if w._wire.trace is not None:
+            direct = QtCore.Qt.ConnectionType.DirectConnection
+            note = w._wire.note
+            self._slots = ((w.status, note),
+                           (w.failed, lambda m, _n=note: _n("FAILED: %s" % m)))
+            for sig, slot in self._slots:
+                sig.connect(slot, direct)
+        return w._wire
+
+    def __exit__(self, *_exc):
+        for sig, slot in self._slots:
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self.w._wire.close()
+        return False
+
+
 class _Reaper(QtCore.QObject):
     """Keeps a worker QThread alive until it has really finished.
 
@@ -331,6 +367,8 @@ class LogWorker(QtCore.QThread):
         self._stop = False
         self._gen = 0                   # recording generation (see ``logged``)
         self._link = None               # for abort_transport
+        #: the logging trace's hooks (Tools > Options > Logger; no-ops while off)
+        self._wire = _logtrace.Hooks()
         self._probe_req = None          # (token, groups) -- see request_probe
         self.rows = 0
 
@@ -512,7 +550,8 @@ class LogWorker(QtCore.QThread):
             with _realtime_session(
                     "%s is logging from a control unit" % branding.APP_NAME,
                     keep_awake=True, time_critical=True):
-                self._run_session()
+                with _traced(self, "%s on %s" % (self._ecu, self._port)):
+                    self._run_session()
         finally:
             # last thing the thread does: everything is closed and released
             self.ended.emit()
@@ -534,9 +573,10 @@ class LogWorker(QtCore.QThread):
                 if is_j2534(self._port):
                     self._can = open_j2534(self._port)
                     link = kline_over_j2534(self._can, "EDC15", self._fast_init,
-                                            self.status.emit)
+                                            self.status.emit, self._wire.kline())
                 else:
-                    link = KLine(self._port, baud=9600, prefer_fast_init=False)
+                    link = KLine(self._port, baud=9600, prefer_fast_init=False,
+                                 on_trace=self._wire.kline())
                 self._link = link
                 from ..flash import diag as _d
                 from ..edc15 import fastlog15 as _fl
@@ -715,20 +755,24 @@ class LogWorker(QtCore.QThread):
                 self._can = open_j2534(self._port)
                 if isinstance(self._can, _j.BridgePassThru):
                     tp = self._can.open_tp20(dest=self._can_dest, baud=self._can_rate,
-                                             params={"block_size": 0x0F})
+                                             params={"block_size": 0x0F},
+                                             **self._wire.bridge())
                     link = CanKLine(tp=tp, dest=self._can_dest, log=self.status.emit)
                 else:
                     ch = self._can.connect(_j.CAN, self._can_rate)
                     ch.pass_all()
                     ch.clear_rx()
-                    link = CanKLine(ch, dest=self._can_dest, log=self.status.emit)
+                    link = CanKLine(self._wire.can(ch), dest=self._can_dest,
+                                    log=self.status.emit)
                 speed, cap = "Low", False        # no elevated K-line baud over CAN
             elif is_j2534(self._port):
                 self._can = open_j2534(self._port)
-                link = kline_over_j2534(self._can, self._ecu, self._fast_init, self.status.emit)
+                link = kline_over_j2534(self._can, self._ecu, self._fast_init, self.status.emit,
+                                        self._wire.kline())
             else:
                 link = KLine(self._port, baud=10400,
-                             prefer_fast_init=self._fast_init and self._ecu not in SLOW_INIT_ECUS)
+                             prefer_fast_init=self._fast_init and self._ecu not in SLOW_INIT_ECUS,
+                             on_trace=self._wire.kline())
             self._link = link
             if self._ecu == "ZF6HP-UDS":
                 from .zf6hp_uds_live import Zf6hpUdsLiveSession
@@ -887,6 +931,15 @@ class LogWorker(QtCore.QThread):
                 link.read_timeout = LIVE_READ_TIMEOUT
         except Exception:
             pass
+        # A J2534 slow-init (ISO9141) channel keeps the 5-baud init's P3_MIN
+        # 55 ms / P1_MAX 20 ms on every request: 70 ms on each live read.
+        # No-op on any other link.
+        try:
+            tighten = getattr(link, "set_read_timing", None)
+            if tighten is not None:
+                tighten()
+        except Exception:
+            pass
 
     def _teardown(self, sess, link):
         """Close session, link and device within TEARDOWN_BUDGET. Each step is
@@ -1031,37 +1084,97 @@ class StripChart(QtWidgets.QWidget):
         self.window = 0.0            # seconds shown (0 = all)
         self.cursor = -1
         self.hidden = set()
+        #: False: rows are still kept, but the strip is not redrawn for them and
+        #: shows FROZEN_TEXT instead (the logger's "Live view" switch)
+        self.live = True
+        self._image = None           # the strip as last drawn (paintEvent copies it)
+        self._image_look = None      # what it was drawn for: size, cursor, hidden, ...
+        self._image_data = None      # ... and which rows
+        self._painted_at = 0.0       # when it was last drawn
+        self._row_deadline = None    # see _repaint_soon; None: draw whenever asked
         self.setMouseTracking(False)
 
     def set_data(self, times, series, names, units=None):
-        self.times, self.series, self.names = list(times), [list(s) for s in series], list(names)
-        self.units = list(units or [""] * len(names))
+        """``series`` and ``units`` as recorded: each channel is shown in the
+        unit chosen for it in Tools > Options > Units (ovtsuite.units)."""
+        units = list(units or [""] * len(names))
+        self._conv = [_units.conv_for(u) for u in units]
+        self.times, self.names = list(times), list(names)
+        self.series = [[v if (v is None or c is None) else c.shown(v) for v in s]
+                       for s, c in zip(series, self._conv + [None] * len(series))]
+        self.units = [c.label if c is not None else u
+                      for u, c in zip(units, self._conv)]
+        self._row_deadline = None
         self.update()
 
-    def append(self, t, values):
+    def append(self, t, values, age=0.0):
+        """Add a row (as recorded; shown in the chosen units).  ``age``:
+        seconds since the row was read (the logger's own stamp), so a row
+        that reached the window late is not drawn for."""
         self.times.append(t)
+        conv = getattr(self, "_conv", ())
         for i, v in enumerate(values):
             if i < len(self.series):
-                self.series[i].append(v)
+                c = conv[i] if i < len(conv) else None
+                self.series[i].append(v if (v is None or c is None)
+                                      else c.shown(v))
         if self.window and len(self.times) > 20000:
             self.times = self.times[-10000:]
             self.series = [s[-10000:] for s in self.series]
-        self._repaint_soon()
+        self._repaint_soon(age)
 
-    #: the strip is repainted at most this often while rows arrive: a repaint walks
-    #: the whole visible log in Python, and doing it for every row (5 per second, a
+    #: the strip is redrawn at most this often while rows arrive: a redraw walks
+    #: the visible log in Python, and doing it for every row (5 per second, a
     #: log of thousands of rows) held the GIL against the logging thread -- the
     #: reported rate fell as the graph grew and only recovered when it scrolled.
     REPAINT_MS = 150
+    #: a redraw for a row must start within this long of the row being read
+    ROW_BUDGET_S = 0.030
 
-    def _repaint_soon(self):
-        t = getattr(self, "_repaint_timer", None)
-        if t is None:
-            t = self._repaint_timer = QtCore.QTimer(self)
-            t.setSingleShot(True)
-            t.timeout.connect(self.update)
-        if not t.isActive():
-            t.start(self.REPAINT_MS)
+    FROZEN_TEXT = "Live view is off: the graph is not drawn. Tick Live view to draw it again."
+
+    def _repaint_soon(self, age=0.0):
+        """Ask for a redraw for the row just added -- now, never later.
+
+        A row is read just after the ECU's reply, and the logging thread then
+        waits out the gap before its next request (58 ms or more) and sends
+        that request a byte at a time from Python.  Drawing holds the
+        interpreter; between two of those bytes it stretches the pause, and
+        the ECU drops a frame it sees spread out.  So the strip is drawn only
+        in that gap: the redraw for a row must start within ROW_BUDGET_S of
+        the row being read (``_row_deadline``, checked in paintEvent), a row
+        that reached the window later is not drawn for, and any other repaint
+        (the window uncovered, say) copies the strip as last drawn.  A later
+        row brings the rows skipped here with it; :meth:`flush` draws the last
+        of them once rows stop.  (A redraw on a timer 150 ms after the row
+        once came while that request went out: with the gap at 150 ms about
+        every request after a row was lost, and every retry -- no row, so no
+        redraw -- worked.)"""
+        if not self.live:
+            return
+        now = time.monotonic()
+        if now - self._painted_at < self.REPAINT_MS / 1000.0:
+            return
+        if age > self.ROW_BUDGET_S:
+            self._row_deadline = 0.0         # nor a redraw still pending for an earlier one
+            return
+        self._row_deadline = now - max(0.0, age) + self.ROW_BUDGET_S
+        self._painted_at = now
+        self.update()
+
+    def flush(self):
+        """Draw rows a throttled or late redraw skipped (rows have stopped coming)."""
+        self._row_deadline = None
+        self.update()
+
+    def set_live(self, on):
+        """Redraw for every row (True), or keep the rows and show FROZEN_TEXT."""
+        on = bool(on)
+        if on == self.live:
+            return
+        self.live = on
+        self._row_deadline = None
+        self.update()
 
     def mousePressEvent(self, ev):
         if not self.times:
@@ -1084,13 +1197,38 @@ class StripChart(QtWidgets.QWidget):
         return x0, x1
 
     def paintEvent(self, _ev):
+        dpr = self.devicePixelRatioF()
+        look = (self.width(), self.height(), dpr, self.live, self.cursor, self.window,
+                tuple(sorted(self.hidden)), id(self.names), self.palette().cacheKey())
+        data = (id(self.times), len(self.times))
+        if self._image is None or look != self._image_look or (
+                data != self._image_data and (self._row_deadline is None
+                                              or time.monotonic() <= self._row_deadline)):
+            img = QtGui.QImage(max(1, round(self.width() * dpr)),
+                               max(1, round(self.height() * dpr)),
+                               QtGui.QImage.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            ip = QtGui.QPainter(img)
+            try:
+                self._draw(ip)
+            finally:
+                ip.end()
+            self._image, self._image_look, self._image_data = img, look, data
+            self._painted_at = time.monotonic()
         p = QtGui.QPainter(self)
+        p.drawImage(0, 0, self._image)
+        p.end()
+
+    def _draw(self, p):
+        """Draw the strip with ``p`` (on the image paintEvent keeps)."""
         p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setFont(self.font())
         p.fillRect(self.rect(), self.palette().base())
         W, H = self.width(), self.height()
-        if not self.times or not self.series:
+        if not self.live or not self.times or not self.series:
             p.setPen(self.palette().text().color())
-            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "No data")
+            p.drawText(self.rect(), QtCore.Qt.AlignCenter,
+                       "No data" if self.live else self.FROZEN_TEXT)
             return
         x0, x1 = self._xrange()
         left, top, right, bottom = 6, 18, W - 6, H - 16
@@ -1150,7 +1288,13 @@ class StripChart(QtWidgets.QWidget):
                         started = True
                     else:
                         path.lineTo(x, y)
-            p.setPen(QtGui.QPen(col, 1.5))
+            # one device pixel wide: an antialiased line any wider is stroked as
+            # an outline, ~45x the time on a near-flat cell at idle, whose jitter
+            # the min..max scaling stretches to the full height (about 200 ms
+            # against 4 for a 30 s strip of 9 cells)
+            line = QtGui.QPen(col, 1)
+            line.setCosmetic(True)
+            p.setPen(line)
             p.drawPath(path)
             name = self.names[i] if i < len(self.names) else "ch%d" % i
             at = self.cursor if 0 <= self.cursor < len(s) else len(s) - 1
@@ -1237,7 +1381,8 @@ class ConnectionBar(QtWidgets.QWidget):
         self.fast_disable_chk.setToolTip(
             "By default K-line uses ISO 14230 fast init (break pulse on a serial cable; "
             "hardware on a J2534 device), which the later CAN-init-only EDC16 ECUs need. "
-            "Check this to force the 5-baud slow init instead.")
+            "Check this to force the 5-baud slow init instead (older ECUs, or a J2534 "
+            "device whose fast init gets no answer).")
         h.addWidget(self.fast_disable_chk)
         self.refresh_ports()
         self.port_box.currentIndexChanged.connect(self._port_changed)
@@ -1325,7 +1470,8 @@ class ConnectionBar(QtWidgets.QWidget):
 
     def _apply_fast_init_default(self):
         """Fast-init default follows the ECU (and cable): EDC15 uses 5-baud SLOW init
-        on any cable; EDC16 uses fast init, and a J2534 device forces it."""
+        on any cable; EDC16 uses fast init first, on any cable, and the user may
+        switch it off."""
         if not hasattr(self, "fast_disable_chk") or self.is_can():
             return
         # EDC15 is always 5-baud slow init (KW1281 has no fast init, and an
@@ -1334,11 +1480,8 @@ class ConnectionBar(QtWidgets.QWidget):
         if self.ecu() in SLOW_INIT_ECUS:
             self.fast_disable_chk.setChecked(True)
             self.fast_disable_chk.setEnabled(False)
-        elif is_j2534(self.port_box.currentData()):
-            self.fast_disable_chk.setChecked(False)  # J2534 hardware fast init, required
-            self.fast_disable_chk.setEnabled(False)
         else:
-            self.fast_disable_chk.setChecked(False)  # EDC16 serial: fast init default
+            self.fast_disable_chk.setChecked(False)  # EDC16: fast init default
             self.fast_disable_chk.setEnabled(True)
 
     def is_tcu(self) -> bool:
@@ -1441,11 +1584,11 @@ class ConnectionBar(QtWidgets.QWidget):
         return self.speed_box.currentData() or "Medium"
 
     def fast_init(self):
-        """K-line fast init: always on for a J2534 device (hardware); the checkbox
-        for a serial cable.  Meaningless over CAN."""
+        """K-line fast init: on unless the checkbox is ticked (a J2534 device does
+        it in hardware, a serial cable with a break pulse).  Meaningless over CAN."""
         if self.is_can() or self.ecu() == "EDC15":
             return False                 # EDC15: always 5-baud slow init
-        return is_j2534(self.port()) or not self.fast_disable_chk.isChecked()
+        return not self.fast_disable_chk.isChecked()
 
     def cap_high(self):
         p = self.port()
@@ -2077,7 +2220,34 @@ class ConnPane(QtWidgets.QWidget):
         self.stop_btn = QtWidgets.QPushButton("Stop")
         self.stop_btn.clicked.connect(self._stop_clicked)
         cb.addWidget(self.stop_btn)
+        # how long this recording has been going: a label that is set once a second
+        # and nothing else (no graph, no table), so it costs the logging nothing
+        self._rec_clock = RecordClock()
+        self.clock_lbl = QtWidgets.QLabel("")
+        self.clock_lbl.setTextFormat(QtCore.Qt.RichText)
+        f = self.clock_lbl.font()
+        f.setPointSizeF(f.pointSizeF() * 1.3)
+        f.setBold(True)
+        f.setStyleHint(QtGui.QFont.Monospace)
+        self.clock_lbl.setFont(f)
+        self.clock_lbl.setMinimumWidth(
+            QtGui.QFontMetrics(f).horizontalAdvance("0:00:00 paused") + 6)
+        self.clock_lbl.setToolTip("Time recorded since Start logging, not counting a pause.")
+        cb.addWidget(self.clock_lbl)
+        self._clock_timer = QtCore.QTimer(self)
+        self._clock_timer.setInterval(1000)
+        self._clock_timer.setTimerType(QtCore.Qt.CoarseTimer)
+        self._clock_timer.timeout.connect(self._show_clock)
         cb.addStretch(1)
+        self.live_chk = QtWidgets.QCheckBox("Live view")
+        self.live_chk.setChecked(_live_view_setting())
+        self.live_chk.setToolTip(
+            "Draw the graph while the ECU is read, recording or not.\n"
+            "Turn it off to leave the computer's time to the logging alone: the\n"
+            "recording, the Value column and the row count carry on, and the\n"
+            "graph is drawn again when you turn it back on.")
+        self.live_chk.toggled.connect(self._live_toggled)
+        cb.addWidget(self.live_chk)
         self.rate = QtWidgets.QLabel("")
         cb.addWidget(self.rate)
         rv.addLayout(cb)
@@ -2088,6 +2258,7 @@ class ConnPane(QtWidgets.QWidget):
 
         self.chart = StripChart()
         self.chart.window = 30.0
+        self.chart.set_live(self.live_chk.isChecked())      # the box decides, recording or not
         v.addWidget(self.chart)
         self._set_logging_ui(False)
         self._set_default_path()
@@ -2729,6 +2900,7 @@ class ConnPane(QtWidgets.QWidget):
         retire_thread(self._worker)     # never destroy a still-running QThread
         self._worker = None
         self._logging = False
+        self.chart.set_live(self.live_chk.isChecked())
         self.connect_btn.setText("Connect")
         self.connect_btn.setEnabled(True)
         self.conn.set_enabled_all(True)
@@ -3349,7 +3521,7 @@ class ConnPane(QtWidgets.QWidget):
             r = rows.get(key)
             it = self.sel.item(r, 2) if r is not None else None
             if it is not None:
-                it.setText(text)
+                it.setText(_units.convert_text(text))
 
     def _clear_sel_values(self):
         for r in range(self.sel.rowCount()):
@@ -3454,7 +3626,24 @@ class ConnPane(QtWidgets.QWidget):
         self.stop_btn.setEnabled(logging_)
         if not logging_:
             self.pause_btn.setChecked(False)
+            self._stop_clock()
         self.state_changed.emit()
+
+    def _start_clock(self):
+        self._rec_clock.start()
+        self._clock_timer.start()
+        self._show_clock()
+
+    def _stop_clock(self):
+        self._rec_clock.stop()
+        self._clock_timer.stop()
+        self.clock_lbl.setText("")
+
+    def _show_clock(self):
+        html = self._rec_clock.html()
+        if html != getattr(self, "_clock_shown", None):
+            self._clock_shown = html
+            self.clock_lbl.setText(html)
 
     def _start_clicked(self):
         """The tab's own Start logging (see the wiring in _build_body)."""
@@ -3523,9 +3712,17 @@ class ConnPane(QtWidgets.QWidget):
         # cells); only the recording's own clock and rows start here.
         self._sync_monitor_chart()
         self._logging = True
+        self._start_clock()
+        self.chart.set_live(self.live_chk.isChecked())
         self._set_logging_ui(True)
         self._say("Logging to %s" % path)
         return True
+
+    def _live_toggled(self, on):
+        """Live view on/off: remembered, and applied at once -- to the graph of a
+        recording and to the one that runs before Start and between logs."""
+        _remember_live_view(on)
+        self.chart.set_live(on)
 
     def _keep_log(self, path, done=None):
         """Put a finished log into the project it was recorded for (once).
@@ -3554,6 +3751,8 @@ class ConnPane(QtWidgets.QWidget):
             return False
 
     def _pause(self, on):
+        self._rec_clock.pause(on)
+        self._show_clock()
         if self._worker is not None:
             self._worker.pause(on)
             self._say("Paused (session kept alive)." if on else "Logging resumed.")
@@ -3568,6 +3767,8 @@ class ConnPane(QtWidgets.QWidget):
         if not self._logging and not self._log_path:
             return None
         self._logging = False
+        self.chart.set_live(self.live_chk.isChecked())
+        self.chart.flush()
         if self._worker is not None:
             self._worker.stop_logging()
             # back to monitoring; the chart is kept unless the ticked cells
@@ -3614,11 +3815,14 @@ class ConnPane(QtWidgets.QWidget):
         if self._rec_base is None:
             self._rec_base = (self._monitor_time(), stamp)
         mt, st = self._rec_base
-        self.chart.append(mt + (stamp - st).total_seconds(), values)
+        # the Value column is Qt's own drawing and a few microseconds of Python: it
+        # follows every row, Live view or not (the strip chart is what costs time)
         for r, txt in enumerate(texts):
             it = self.sel.item(r, 2)
             if it is not None:
-                it.setText(txt)
+                it.setText(_units.convert_text(txt))
+        self.chart.append(mt + (stamp - st).total_seconds(), values,
+                          age=(datetime.now() - stamp).total_seconds())
         self._show_rate(self._hz.tick(), self._live.rows)
 
     def _show_rate(self, hz, rows=None):
@@ -3635,6 +3839,64 @@ class ConnPane(QtWidgets.QWidget):
                               else "%.1f Hz, %d groups" % (hz, n))
         else:
             self.rate.setText("%d rows, %.1f Hz" % (rows, hz))
+
+class RecordClock:
+    """How long the current recording has been going: from Start logging, not
+    from connecting, and not counting the time spent paused."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.running = False
+        self._t0 = 0.0
+        self._lost = 0.0               # seconds spent paused so far
+        self._paused_at = None
+
+    def start(self):
+        self.running = True
+        self._t0 = self._clock()
+        self._lost = 0.0
+        self._paused_at = None
+
+    def pause(self, on):
+        if not self.running:
+            return
+        now = self._clock()
+        if on and self._paused_at is None:
+            self._paused_at = now
+        elif not on and self._paused_at is not None:
+            self._lost += now - self._paused_at
+            self._paused_at = None
+
+    def stop(self):
+        self.running = False
+        self._paused_at = None
+
+    @property
+    def paused(self):
+        return self.running and self._paused_at is not None
+
+    def elapsed(self) -> float:
+        if not self.running:
+            return 0.0
+        now = self._paused_at if self._paused_at is not None else self._clock()
+        return max(0.0, now - self._t0 - self._lost)
+
+    def text(self) -> str:
+        """``02:15``; ``1:02:15`` from an hour on; empty when not recording."""
+        if not self.running:
+            return ""
+        s = int(self.elapsed())
+        h, m, s = s // 3600, s // 60 % 60, s % 60
+        return "%d:%02d:%02d" % (h, m, s) if h else "%02d:%02d" % (m, s)
+
+    def html(self) -> str:
+        """The label's text: a red dot while recording, amber 'paused' while paused."""
+        if not self.running:
+            return ""
+        if self.paused:
+            return "<span style='color:#ff7f0e'>%s paused</span>" % self.text()
+        return "<span style='color:#d62728'>&#9679;</span> %s" % self.text()
+
 
 class RateMeter:
     """Readings per second over the last :attr:`WINDOW` seconds: steady
@@ -3702,6 +3964,24 @@ def refresh_optimised() -> None:
                 pane._apply_preset()
         except Exception:
             continue
+
+
+#: QSettings key: the pane's Live view box (graph and values updated while recording)
+LIVE_KEY = "datalog/live_view"
+
+
+def _live_view_setting() -> bool:
+    try:
+        return str(_prefs().value(LIVE_KEY, "true")).lower() != "false"
+    except Exception:
+        return True
+
+
+def _remember_live_view(on: bool) -> None:
+    try:
+        _prefs().setValue(LIVE_KEY, "true" if on else "false")
+    except Exception:
+        pass
 
 
 def _remembered_dual() -> bool:
@@ -4078,7 +4358,7 @@ class DataLogDialog(QtWidgets.QDialog):
         ob.clicked.connect(self._open_log)
         top.addWidget(ob)
         self.export_btn = QtWidgets.QPushButton("Export As...")
-        self.export_btn.setToolTip("Write this log in another layout: OVT-Suite, VCDS "
+        self.export_btn.setToolTip("Write this log in another layout: %s, VCDS " % branding.APP_NAME +
                                    "(advanced measuring blocks or classic)")
         self.export_btn.clicked.connect(self._export_as)
         top.addWidget(self.export_btn)
@@ -4141,7 +4421,7 @@ class DataLogDialog(QtWidgets.QDialog):
         from .. import recent as _recent
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "Open data log", _recent.get_last_dir("log"),
-            "Data logs, OVT-Suite and VCDS (*.csv *.txt *.log);;All files (*)")
+            "Data logs, %s and VCDS (*.csv *.txt *.log);;All files (*)" % branding.APP_NAME)
         if path:
             _recent.set_last_dir(os.path.dirname(path), "log")
             self.view_file(path)
@@ -4307,8 +4587,14 @@ class EcuTask(QtCore.QThread):
         self._can_rate = can_rate
         self._can_dest = can_dest
         self._can = None
+        self._wire = _logtrace.Hooks()      # the logging trace (see LogWorker)
 
     def run(self):
+        port, ecu, _speed, _cap = self._args
+        with _traced(self, "%s on %s (one-off task)" % (ecu, port)):
+            self._run()
+
+    def _run(self):
         port, ecu, speed, cap = self._args
         link = None
         try:
@@ -4319,20 +4605,24 @@ class EcuTask(QtCore.QThread):
                 self._can = open_j2534(port)
                 if isinstance(self._can, _j.BridgePassThru):
                     tp = self._can.open_tp20(dest=self._can_dest, baud=self._can_rate,
-                                             params={"block_size": 0x0F})
+                                             params={"block_size": 0x0F},
+                                             **self._wire.bridge())
                     link = CanKLine(tp=tp, dest=self._can_dest, log=self.status.emit)
                 else:
                     ch = self._can.connect(_j.CAN, self._can_rate)
                     ch.pass_all()
                     ch.clear_rx()
-                    link = CanKLine(ch, dest=self._can_dest, log=self.status.emit)
+                    link = CanKLine(self._wire.can(ch), dest=self._can_dest,
+                                    log=self.status.emit)
                 speed, cap = "Low", False        # no elevated K-line baud over CAN
             elif is_j2534(port):
                 self._can = open_j2534(port)
-                link = kline_over_j2534(self._can, ecu, self._fast_init, self.status.emit)
+                link = kline_over_j2534(self._can, ecu, self._fast_init, self.status.emit,
+                                        self._wire.kline())
             else:
                 link = KLine(port, baud=10400,
-                             prefer_fast_init=self._fast_init and ecu not in SLOW_INIT_ECUS)
+                             prefer_fast_init=self._fast_init and ecu not in SLOW_INIT_ECUS,
+                             on_trace=self._wire.kline())
             sess = _diag.DiagSession(link, ecu, self.status.emit)
             sess.connect("Low" if ecu == "EDC15" else speed, cap)
             try:

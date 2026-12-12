@@ -1352,7 +1352,7 @@ def export_read(win, data, name, eeprom=None, source=None) -> bool:
     return bool(written)
 
 
-def open_read(win, data, name, eeprom=None, source=None, took=None):
+def open_read(win, data, name, eeprom=None, source=None, took=None, moved=None):
     """A read from a module goes straight into a project, with the read itself
     as the as-read original (the root of its history): into the active tab's
     project when the user says so, else a new, untitled project -- or, when
@@ -1360,19 +1360,23 @@ def open_read(win, data, name, eeprom=None, source=None, took=None):
     crash-recovery store at once, before anything is saved. Returns the tab,
     or None (nothing opened: exported, discarded or failed). ``took`` is the
     seconds the read took, when the caller knows: it is said in the prompt
-    and kept in the read's ``source`` (``read_seconds``, ``read_bytes``)."""
-    from .platforms.identify import identify, identify_read, read_info, read_name
+    and kept in the read's ``source`` (``read_seconds``, ``read_bytes``).
+    ``moved`` is the bytes it moved when the caller knows that (a partial read
+    of a memory the image is padded out to), else they are counted here."""
+    from .platforms.identify import (identify, identify_for_name, read_info,
+                                     read_name)
     from .project import importers as _imp
     from . import gui_readtarget as _rt
     # a flash + EEPROM backup; a container read is counted by what it holds
-    both = _rt.read_size(data) + len(eeprom or b"")
+    both = moved if moved is not None else _rt.read_size(data) + len(eeprom or b"")
     source = _rt.with_timing(source, both, took)
     try:
-        ident = identify_read(data)
+        ident = identify_for_name(data)
     except Exception:
         ident = None
     if ident is not None:
-        # named after what was read (EDC16 03G906016GC P475AAXQ), not a time
+        # named after what was read (EDC16 03G906016GC P475AAXQ), not a time;
+        # a read of only the MPC or the EEPROM by what that says
         name = read_name(ident, name)
     cur = win.current
     ref = getattr(cur, "project_ref", None)
@@ -1397,6 +1401,8 @@ def open_read(win, data, name, eeprom=None, source=None, took=None):
         try:
             ws = _rt.add(win, here, targets.chosen, choice, data, name,
                          eeprom=eeprom, source=source)
+        except _rt.Cancelled:
+            continue                    # the read is not lost: ask again
         except Exception as ex:
             QtWidgets.QMessageBox.warning(win, "Read", str(ex))
             continue                    # the read is not lost: ask again
@@ -1457,72 +1463,72 @@ def open_read(win, data, name, eeprom=None, source=None, took=None):
 
 
 def open_eeprom_read(win, data, name, source=None, took=None):
-    """An EEPROM read goes into a project too: with an EDC15 project in
-    front, as a new branch of its ECU set ("EEPROM read <date>", from the
-    version in the tab) whose EEPROM is the read -- the EEPROM editor and
-    Write EEPROM then work on it; otherwise as a new project holding the
-    EEPROM, opened with the EEPROM editor on it."""
-    import time as _t
+    """An EEPROM read goes into a project too, with the same choices as a
+    flash read: with a project in front, as a new version or a branch of one
+    of its EEPROM sets (gui_readtarget.find_eeprom), or as a new EEPROM set in
+    it (linked to the EDC15 flash in front when that has no EEPROM yet); else,
+    or when asked, a new project holding the EEPROM -- or only a file."""
     from .project import importers as _imp
+    from .project import companions as _co
     from . import gui_readtarget as _rt
+    from .platforms import EEPROM_FOR as _EF
     source = _rt.with_timing(source, len(data), took)
-    label = "EEPROM read %s" % _t.strftime("%Y-%m-%d %H:%M")
-    cur = win.current
-    ref = getattr(cur, "project_ref", None)
-    target = None
-    s = None
-    if ref is not None:
-        doc = ref.doc
-        s = ref.set if ref.set.platform == "edc15" else next(
-            (x for x in doc.project.sets if x.platform == "edc15"), None)
-    choice = ask_read(
-        win, "EEPROM read complete",
-        "Add this EEPROM read to %s (%s)?" % (doc.title, s.name)
-        if s is not None else
-        "The EEPROM read is complete. Open it as a new project?",
-        informative="It becomes a new branch, \"%s\", with the flash of the "
-        "version in front and this EEPROM." % label if s is not None else "",
-        add_label="Add to %s" % doc.title if s is not None else None,
-        export=lambda: export_read(win, data, name, source=source),
-        lead=_rt.lead_line(len(data), took))
+    ref = getattr(win.current, "project_ref", None)
+    here = ref.doc if ref is not None else None
+    targets = (_rt.find_eeprom(win, here, bytes(data), _EF["edc15"])
+               if here is not None else None)
+    while True:
+        choice = ask_read(
+            win, "EEPROM read complete",
+            "Add this EEPROM read to the project %s?" % here.title
+            if here is not None else
+            "The EEPROM read is complete. Open it as a new project?",
+            add_label="Add new binary to project" if here is not None else None,
+            export=lambda: export_read(win, data, name, source=source),
+            targets=targets, lead=_rt.lead_line(len(data), took))
+        if choice not in ("version", "branch"):
+            break
+        try:
+            ws = _rt.add(win, here, targets.chosen, choice, b"", name,
+                         eeprom=bytes(data), source=source, what="EEPROM read")
+        except _rt.Cancelled:
+            continue                    # the read is not lost: ask again
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(win, "EEPROM read", str(ex))
+            continue                    # the read is not lost: ask again
+        try:
+            here.saver.snapshot({}, wait=False)     # protected before any save
+        except Exception:
+            pass
+        show_panel(win)
+        _bring_forward(win)
+        return ws
     if choice in (None, "export"):
         return None
     if choice == "add":
-        target = (doc, s)
-    if target is not None:
-        doc, s = target
+        doc = here
         proj = doc.project
-        try:
-            base = ref.branch if ref.set is s else s.active
-            b = proj.fork(s.id, label, at=base.head)
-            if s.member("eeprom") is None:
-                _imp._ensure_members(proj, s, [_imp._member(
-                    "eeprom", "eeprom", s.platform)])
-            proj.commit(s.id, b.id, {"eeprom": bytes(data)}, kind="read",
-                        label=label, source=dict(source or {}))
-        except Exception as ex:
-            QtWidgets.QMessageBox.critical(win, "EEPROM read",
-                                           "The read could not be added: %s" % ex)
-            return None
-        ws = open_branch(win, doc, s.id, b.id)
-        refresh_panel(win)
-        from . import gui_eeprom
-        if ws is not None and gui_eeprom.layouts_for(bytes(data)):
-            ws.open_eeprom_editor()     # on the branch's EEPROM, as below
-        return ws
-    # no EDC15 project in front: a project of its own
-    proj = Project(name)
+    else:
+        proj = Project(name)
+        doc = None
     try:
         s = _imp.import_read(proj, data, name, source=source,
                              eeprom_of="edc15")
+        if doc is not None:
+            # the EDC15 flash in front, with no EEPROM of its own yet, gets it
+            front = proj.set(ref.sid)
+            if front.platform == "edc15" and _co.links(proj, front.id).get(
+                    "eeprom") is None:
+                _co.link(proj, front.id, s.id)
     except Exception as ex:
         QtWidgets.QMessageBox.critical(win, "EEPROM read",
                                        "The read could not be opened: %s" % ex)
         return None
-    doc = ProjectDoc(proj, None)
-    docs(win).append(doc)
+    if doc is None:
+        doc = ProjectDoc(proj, None)
+        docs(win).append(doc)
     ws = open_branch(win, doc, s.id, s.branches[-1].id)
-    if ws is None:
+    if ws is None and not doc.tabs(win):
         _drop_doc(win, doc)
         return None
     try:
@@ -1530,6 +1536,7 @@ def open_eeprom_read(win, data, name, source=None, took=None):
     except Exception:
         pass
     show_panel(win)
+    refresh_panel(win)
     # (an EEPROM set opens in the EEPROM editor by itself: load_into)
     return ws
 
@@ -2796,7 +2803,7 @@ def _write_member(ws, ref, s, m) -> None:
     ext = os.path.splitext(name)[1]
     data = _ex.export_raw(ref.doc.project, s.id, m.id, branch=ref.bid)
     if m.role == "mpc" and _is_mpc_image(data):
-        # the internal flash: plain (0x81000, 0x80100, 0x80000) or compressed
+        # the internal flash: plain (0x81000, 0x80200, 0x80100, 0x80000) or compressed
         from . import gui_mpcformat as _mf
         path = _mf.save_mpc(ws, data, os.path.splitext(name)[0],
                             (s.extra or {}).get("mpc_format"))
@@ -3498,6 +3505,38 @@ def panel(win) -> "ProjectPanel":
 
 
 _ROLE = QtCore.Qt.ItemDataRole.UserRole
+#: True on the branch row whose tab is the current one (see _ActiveTabDelegate)
+ACTIVE_ROLE = QtCore.Qt.ItemDataRole.UserRole + 1
+#: width of the accent bar at the left of that row
+ACTIVE_BAR_PX = 3
+
+
+def active_colours(palette: QtGui.QPalette, dark: bool):
+    """(bar, tint, text) for the Project panel's current-tab row: the accent
+    (the palette's selection colour) as a bar, a light wash of it behind the
+    row and the text in a shade of it that stays legible on that wash in
+    either theme. Distinct from the selection, which is a solid fill."""
+    accent = palette.color(QtGui.QPalette.ColorRole.Highlight)
+    tint = QtGui.QColor(accent)
+    tint.setAlpha(70 if dark else 40)
+    text = accent.lighter(165) if dark else accent.darker(135)
+    return accent, tint, text
+
+
+class _ActiveTabDelegate(QtWidgets.QStyledItemDelegate):
+    """Draws the accent bar at the left of the current tab's branch row (its
+    wash, bold and colour are the item's own background, font and
+    foreground)."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if index.data(ACTIVE_ROLE):
+            from . import gui_theme as _th
+            bar, _t, _x = active_colours(option.palette, _th.is_dark())
+            r = option.rect
+            painter.fillRect(QtCore.QRect(r.left(), r.top(), ACTIVE_BAR_PX, r.height()), bar)
+
+
 #: the Project panel's lists of files kept with a project
 _ATT_TITLE = {"logs": "Logs", "patches": "Patches", "attachments": "Attachments"}
 
@@ -3541,6 +3580,8 @@ class ProjectPanel(AutoHideDock):
         self.tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemDoubleClicked.connect(self._double)
+        # the branch the current tab edits: accent bar, wash and an "editing" tag
+        self.tree.setItemDelegate(_ActiveTabDelegate(self.tree))
         f2 = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_F2), self.tree)
         f2.setContext(QtCore.Qt.ShortcutContext.WidgetShortcut)
         f2.activated.connect(self._f2)
@@ -3549,13 +3590,45 @@ class ProjectPanel(AutoHideDock):
         dl = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_Delete), self.tree)
         dl.setContext(QtCore.Qt.ShortcutContext.WidgetShortcut)
         dl.activated.connect(self._delete_key)
-        self.set_body(self.tree)
+        # "Removed ... [Undo]": offered after a log, patch or attachment is
+        # removed (also on the menu, as long as the project can undo it)
+        self._undo_doc = None
+        self._steps = {}        # id(removal batch) -> (batch, its history step)
+        self._undo_bar = QtWidgets.QFrame()
+        self._undo_bar.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+        ul = QtWidgets.QHBoxLayout(self._undo_bar)
+        ul.setContentsMargins(6, 2, 4, 2)
+        self._undo_label = QtWidgets.QLabel()
+        self._undo_label.setWordWrap(True)
+        ul.addWidget(self._undo_label, 1)
+        self._undo_btn = QtWidgets.QPushButton("Undo")
+        self._undo_btn.clicked.connect(self._undo_remove)
+        ul.addWidget(self._undo_btn)
+        hide = QtWidgets.QToolButton()
+        hide.setText("\u00d7")
+        hide.setAutoRaise(True)
+        hide.setToolTip("Dismiss (Remove can still be undone from the menu)")
+        hide.clicked.connect(self._undo_bar.hide)
+        ul.addWidget(hide)
+        self._undo_bar.hide()
+        self._undo_timer = QtCore.QTimer(self)
+        self._undo_timer.setSingleShot(True)
+        self._undo_timer.setInterval(45000)
+        self._undo_timer.timeout.connect(self._undo_bar.hide)
+        body = QtWidgets.QWidget()
+        bl = QtWidgets.QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(2)
+        bl.addWidget(self.tree, 1)
+        bl.addWidget(self._undo_bar)
+        self.set_body(body)
         self.setMinimumWidth(self.minimum_body_width())
 
     # -- building -------------------------------------------------------
     def refresh(self):
         from .gui import platform_badge
         expanded = self._expanded()
+        self._active_item = None
         self.tree.clear()
         cur = self.win.current
         cur_ref = getattr(cur, "project_ref", None)
@@ -3601,15 +3674,15 @@ class ProjectPanel(AutoHideDock):
                 for b in s.branches:
                     tab = open_.get((s.id, b.id))
                     star = "★ " if s.active is not None and b.id == s.active.id else ""
+                    editing = tab is not None and tab is cur
                     bi = QtWidgets.QTreeWidgetItem(["%s%s%s%s" % (
-                        star, b.name, "   (open)" if tab else "",
-                        "*" if tab is not None and tab.is_dirty() else "")])
+                        star, b.name, "*" if tab is not None and tab.is_dirty() else "",
+                        "   · editing" if editing else "   (open)" if tab else "")])
                     bi.setData(0, _ROLE, ("branch", d, s.id, b.id))
-                    bi.setToolTip(0, "Double-click to open in a tab")
-                    if tab is not None and tab is cur:
-                        f = bi.font(0)
-                        f.setUnderline(True)
-                        bi.setFont(0, f)
+                    bi.setToolTip(0, "The tab you are editing" if editing
+                                  else "Double-click to open in a tab")
+                    if editing:
+                        self._mark_active(bi)
                     si.addChild(bi)
                     flashed = d.project.last_flashed(s.id) or {}
                     for c in s.lineage(b.head):
@@ -3670,8 +3743,25 @@ class ProjectPanel(AutoHideDock):
                 for j in range(ch.childCount()):
                     if self._key(ch.child(j)) in expanded:
                         ch.child(j).setExpanded(True)
+            act = getattr(self, "_active_item", None)
+            if act is not None and act.parent() is not None:
+                act.parent().setExpanded(True)
             if cur_ref is not None and cur_ref.doc is d:
                 self.tree.setCurrentItem(top)
+
+    def _mark_active(self, item) -> None:
+        """The current tab's branch row: bold, in the accent's shade, on a
+        wash of it, with the delegate's accent bar (option A of the panel's
+        current-tab marking). Its set is expanded so the row is in view."""
+        from . import gui_theme as _th
+        _bar, tint, text = active_colours(self.tree.palette(), _th.is_dark())
+        item.setData(0, ACTIVE_ROLE, True)
+        item.setBackground(0, QtGui.QBrush(tint))
+        item.setForeground(0, QtGui.QBrush(text))
+        f = item.font(0)
+        f.setBold(True)
+        item.setFont(0, f)
+        self._active_item = item
 
     def _hardware_item(self, d, s, si, open_):
         """The set's "Fitted: ..." line: what the project records as fitted
@@ -3765,18 +3855,71 @@ class ProjectPanel(AutoHideDock):
                     self, "Remove", "Remove %s from the project?" % what)                     != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
 
+        gone = []
+
         def run():
             from . import gui_external as _ext
             for x in picked:
-                kind, aid = x[0], x[2]
-                _ext.erase_item(self.win, d, kind, aid)     # its open copy goes
-                if kind == "log":
-                    d.project.remove_log(aid)
-                elif kind == "patch":
-                    d.project.remove_patch(aid)
-                else:
-                    d.project.remove_attachment(aid)
+                _ext.erase_item(self.win, d, x[0], x[2])    # its open copy goes
+            # one step, which Undo puts back
+            gone.extend(d.project.take_attachments([(x[0], x[2]) for x in picked]))
+            # ... also in the undo history of the project's tab (Ctrl+Z)
+            from . import gui_removeundo as _ru
+            batch = d.project.last_removed_batch()
+            self._steps[id(batch)] = (batch, _ru.record(self, d, batch))
         self._do(d, run)
+        if gone:
+            self._offer_undo(d, gone)
+
+    def _offer_undo(self, d, gone):
+        """Show "Removed ... Undo" for what was just removed from ``d``."""
+        name = gone[0][1].filename
+        if len(name) > 40:
+            name = name[:37] + "..."
+        self._undo_doc = d
+        self._undo_label.setText("Removed %s." % (
+            "\"%s\"" % name if len(gone) == 1 else "%d items" % len(gone)))
+        self._undo_bar.show()
+        self._undo_timer.start()
+
+    def _undo_remove(self, d=None):
+        """Put back what the last Remove took out of ``d`` (the project the
+        bar is about when not given)."""
+        d = d if isinstance(d, ProjectDoc) else self._undo_doc
+        self._undo_bar.hide()
+        self._undo_timer.stop()
+        if d is None:
+            return
+        back = []
+
+        def run():
+            from . import gui_removeundo as _ru
+            batch = d.project.last_removed_batch()
+            held = self._steps.get(id(batch)) if batch is not None else None
+            if held is not None and held[0] is batch and held[1] is not None \
+                    and _ru.take_back(held[1]):
+                back.extend((k, a) for k, a, _d, _i in batch)
+            else:
+                back.extend(d.project.restore_removed())
+        self._do(d, run)
+        if back:
+            self.win.statusBar().showMessage(
+                "Restored %s." % ("\"%s\"" % back[0][1].filename
+                                 if len(back) == 1 else "%d items" % len(back)), 6000)
+        if d.project.last_removed():            # an earlier removal is still undoable
+            self._offer_undo(d, d.project.last_removed())
+
+    def after_removal_step(self, d, removed):
+        """A removal was undone (``removed`` False) or redone from the undo
+        history: show the project as it is now, and the bar for what can still
+        be undone."""
+        self._changed(d)
+        last = d.project.last_removed()
+        if last:
+            self._offer_undo(d, last)
+        elif self._undo_doc is d:
+            self._undo_bar.hide()
+            self._undo_timer.stop()
 
     def _delete_key(self):
         item = self.tree.currentItem()
@@ -3823,9 +3966,23 @@ class ProjectPanel(AutoHideDock):
                 return t
         return None
 
+    def _undo_menu_action(self, m, d):
+        """Add "Undo remove" to menu ``m`` when project ``d`` has a removal to undo."""
+        last = d.project.last_removed()
+        if last:
+            names = last[0][1].filename if len(last) == 1 else "%d items" % len(last)
+            if m.actions():
+                m.addSeparator()
+            m.addAction("Undo remove (%s)" % names, lambda: self._undo_remove(d))
+
     def _menu(self, pos):
         item = self.tree.itemAt(pos)
         if item is None:
+            m = QtWidgets.QMenu(self)           # empty space: only the undo, if any
+            for d in docs(self.win):
+                self._undo_menu_action(m, d)
+            if m.actions():
+                m.exec(self.tree.viewport().mapToGlobal(pos))
             return
         data = item.data(0, _ROLE)
         if not data:
@@ -3840,6 +3997,7 @@ class ProjectPanel(AutoHideDock):
             m.addAction("Keep at most ... logs", lambda: self._log_cap(d))
             m.addSeparator()
             m.addAction("Close project", lambda: close_project(self.win, d))
+            self._undo_menu_action(m, d)
         elif kind == "set":
             sid = data[2]
             m.addAction("Rename...", lambda: self._rename_set(d, sid))
@@ -3956,6 +4114,7 @@ class ProjectPanel(AutoHideDock):
                         lambda: self._add_att(d, kind))
             if kind == "logs":
                 m.addAction("Keep at most ... logs", lambda: self._log_cap(d))
+            self._undo_menu_action(m, d)
         elif kind in ("log", "patch", "attachment"):
             aid = data[2]
             if kind == "patch":
@@ -3995,6 +4154,7 @@ class ProjectPanel(AutoHideDock):
             rm = m.addAction("Remove %d items" % len(picked) if len(picked) > 1
                              else "Remove", lambda: self._remove_items(d, picked))
             rm.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_Delete))
+            self._undo_menu_action(m, d)
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _do(self, d, fn):

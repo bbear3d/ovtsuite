@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import compare_delta as _cd
+from . import units as _units
 
 #: the toolbar's buttons: action ids, "|" for a separator (gui_toolbar)
 TOOLBAR_KEY = "toolbar/actions"
@@ -59,9 +60,11 @@ class Option:
 
 
 GENERAL = "General"
+UNITS = "Units"
 PROJECTS = "Projects and saving"
 EDITOR = "Editor"
 FLASHER = "Flasher"
+LOGGER = "Logger"
 APPEARANCE = "Appearance"
 TOOLBAR = "Toolbar"
 MODULES = "Modules"
@@ -95,6 +98,18 @@ OPTIONS: Tuple[Option, ...] = (
     Option("updates/check_at_startup", True, "Check for updates at start-up",
            GENERAL, help="At most once a day, a few seconds after the app "
            "starts. Help > Check for Updates checks at any time."),
+    # -- Units (ovtsuite.units) --------------------------------------------
+    Option("units/preset", "metric", "Units", UNITS, "choice",
+           "Fills the choices below. Values are only shown and typed in "
+           "these units: files, patches and definitions keep their own.",
+           choices=tuple((k, lbl) for k, lbl, _w in _units.PRESETS)
+           + ((_units.CUSTOM, "Custom (as chosen below)"),)),
+) + tuple(
+    Option(_units.key_of(q.key), _units.AS_STORED, q.label, UNITS, "choice",
+           choices=((_units.AS_STORED, "As the definition states it"),)
+           + tuple((u.key, u.label) for u in q.units))
+    for q in _units.QUANTITIES
+) + (
     # -- Projects and saving -------------------------------------------------
     Option("projects/autosave_s", 60, "Keep unsaved work for crash recovery "
            "every", PROJECTS, "int",
@@ -252,6 +267,27 @@ OPTIONS: Tuple[Option, ...] = (
            "that the file you write is an image for the control unit; an "
            "unrecognised file is written as it is, checksums included. A wrong "
            "file can brick the unit.\n\nTurn it on anyway?"),
+    # -- Logger ---------------------------------------------------------------
+    # (ovtsuite.datalog.logtrace reads these; its KEY_* and DEFAULT_* match)
+    Option("log/trace_on", False, "Trace logging sessions", LOGGER,
+           help="Writes everything the logger puts on the wire while it is "
+           "connected (CAN frames, K-line bytes) and its status messages to the "
+           "file below, for finding out why a session dropped or read nothing. "
+           "Covers logging, monitoring and the logger's one-off tasks such as "
+           "reading fault codes. Off unless you turn it on; it does not change "
+           "what is sent. A long drive fills the file quickly, so mind the size "
+           "limit below."),
+    Option("log/trace_file", "", "Trace file", LOGGER, "file",
+           "Added to from one session to the next. Empty: the default, in your "
+           "Documents folder."),
+    Option("log/trace_max_mb", 25, "Largest trace file", LOGGER, "int",
+           "When the file reaches this size it is renamed to .1 and a new one "
+           "starts, so it never grows past this size (per file).",
+           minimum=1, maximum=1000, suffix=" MB"),
+    Option("log/trace_keep", 3, "Older trace files kept", LOGGER, "int",
+           "How many full files (.1, .2 ...) are kept; the oldest is deleted "
+           "when a new one is started. 0: a full file is just emptied.",
+           minimum=0, maximum=20),
     # -- Appearance ----------------------------------------------------------
     Option("ui/theme", "system", "Theme", APPEARANCE, "choice",
            "System follows Windows' light or dark app mode.",

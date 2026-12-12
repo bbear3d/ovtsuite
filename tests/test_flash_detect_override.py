@@ -325,7 +325,7 @@ def test_write_confirmation_warns_when_overridden(app, monkeypatch, no_checksums
 def test_can_transport_is_labelled_can_bus(app):
     d = gui_flash.FlashDialog(_Window(None))
     labels = [d.transport_box.itemText(i) for i in range(d.transport_box.count())]
-    assert labels == ["K-line", "CAN-Bus"]
+    assert labels[:2] == ["K-line", "CAN-Bus"]       # the BDM-100 is a third transport
     assert d.transport_box.itemData(1) == "can"      # what is stored and compared
     assert not any(w in " ".join(labels) for w in ("J2534", "OpenPort", "Openport"))
 

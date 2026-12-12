@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Entities by name, for the feature switches.
+"""Entities by name, for the function switches.
 
 A file carries ten to twenty thousand entities and the switches ask for a
 few dozen names, over and over (every Tools-menu refresh asks which features

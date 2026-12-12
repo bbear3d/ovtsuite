@@ -30,6 +30,38 @@ and sniffer use them too (the theme, for example).
 | **Check for updates at start-up** | Look for a newer version a few seconds after the app starts, at most once a day. See [Checking for updates](updates.md). |
 | **Right-click menu** | Adds or removes **Convert with OVT Converter** in the right-click menu of definitions, value files and binaries (Windows Explorer; on Linux the file manager's menu), for your user only. The installer offers it too; this is where to change your mind later. See [Converter](converter.md). |
 
+## Units
+
+Show values in metric or imperial units, chosen for each kind of quantity.
+**Units** at the top is a quick start: **Metric** shows every value in the
+unit its definition states, **UK** shows speeds in mph and distances in
+miles, and **US** also shows °F, psi, lb·ft, hp, US gallons and lb/min.
+Change any line below it and the preset reads **Custom**.
+
+| Quantity | Units offered |
+|---|---|
+| **Speed** | km/h, mph |
+| **Temperature** | °C, °F |
+| **Pressure** | hPa, mbar, kPa, bar, psi |
+| **Torque** | Nm, lb·ft |
+| **Power** | kW, PS, hp |
+| **Volume (and flow per hour)** | litres, US gallons, UK gallons |
+| **Distance** | km, miles |
+| **Air mass flow** | kg/h, lb/min |
+
+**As the definition states it** leaves that quantity alone.
+
+The choice applies to what you see and type: map and curve values and their
+axes in the table editor and the 3-D view, the logger's chart and value
+column, and the readings in OVT Diag. The dyno's power, torque and road speed
+start in these units until you pick others there. What is stored never
+changes: binaries, patches, definitions and log files keep the units they
+were written in. Values you type are converted back and rounded to what
+the cell can hold, so the table shows the nearest value it can store.
+
+Units the app does not recognise are shown as they are. That includes crank
+degrees (deg CrS), injection quantities (mg/stroke) and rpm.
+
 ## Projects and saving
 
 | Setting | What it does |
@@ -71,6 +103,17 @@ and sniffer use them too (the theme, for example).
 
 The file, size and older files are greyed until the trace is on. See
 [Tracing a session](flashing/advanced.md#tracing-a-session).
+
+## Logger
+
+| Setting | What it does |
+|---|---|
+| **Trace logging sessions** | Off by default. On: while the logger is connected, what the cable carries (CAN frames, K-line bytes) and the logger's status messages go to the file below, to find out why a session dropped or read nothing. Covers logging, monitoring and the logger's one-off tasks, such as reading fault codes. It does not change what is sent. |
+| **Trace file** | Where. Empty is the default, `log-trace.log` in the **Logging trace** folder of a folder named for the app in your Documents folder; **Browse...** picks another, **Default** goes back. Added to from one session to the next; it loads into the [Bus Sniffer](sniffer.md). |
+| **Largest trace file** | 25 MB to start with. A long drive fills it quickly: when it is full it is renamed `.1` and a new one starts, so it never grows past this. |
+| **Older trace files kept** | How many full files (`.1`, `.2`...) are kept; the oldest is deleted when a new one starts. 0 just empties a full file. |
+
+The file, size and older files are greyed until the trace is on. The same file format and limits as the flasher's trace.
 
 ## Appearance
 

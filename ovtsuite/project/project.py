@@ -78,6 +78,10 @@ class Project:
         #: ones instead of hashing and compressing them again
         self._zcache: _ar.PackCache = {}
         self._damaged: set = set()
+        #: logs, patches and attachments taken out with :meth:`take_attachments`,
+        #: newest batch last, so the removal can be undone. In memory only: a
+        #: saved project does not carry them (see :meth:`restore_removed`).
+        self._removed: List[List[Tuple[str, Attachment, bytes, int]]] = []
         self._states: Dict[Tuple[str, str], Images] = {}
         self._dirty = False
         #: the file as it was when loaded / last saved (:mod:`.disksync`)
@@ -1172,6 +1176,104 @@ class Project:
 
     def remove_log(self, lid: str) -> None:
         self._remove_att("logs", self.logs, lid)
+
+    #: kind -> (blob folder, the project's list of them)
+    def _att_kinds(self):
+        return {"log": ("logs", self.logs), "patch": ("patches", self.patches),
+                "attachment": ("attachments", self.attachments)}
+
+    #: how much a project keeps to undo removals with: this many batches, and
+    #: at most this many bytes of file contents in all (the newest batch is
+    #: always kept, however large)
+    UNDO_REMOVE_BATCHES = 20
+    UNDO_REMOVE_BYTES = 256 * 1024 * 1024
+
+    def take_attachments(self, items) -> List[Tuple[str, Attachment]]:
+        """Remove kept logs, patches and attachments, ``items`` being
+        ``(kind, id)`` pairs (kind ``"log"``, ``"patch"`` or ``"attachment"``),
+        as ONE step that :meth:`restore_removed` puts back, each in the place
+        it had, with its contents, pin, note and set. Returns the records
+        removed. KeyError for an id that is not there (nothing is removed)."""
+        kinds = self._att_kinds()
+        batch, gone = [], []
+        for kind, aid in items:
+            coll, lst = kinds[kind]
+            if not any(a.id == aid for a in lst):
+                raise KeyError(aid)
+        for kind, aid in items:
+            coll, lst = kinds[kind]
+            a = next(a for a in lst if a.id == aid)
+            index = lst.index(a)
+            data = self._blobs.get(self._att_path(coll, a), b"")
+            batch.append((kind, a, bytes(data), index))
+            self._remove_att(coll, lst, aid)
+            gone.append((kind, a))
+        if batch:
+            self._removed.append(batch)
+            self._trim_removed()
+        return gone
+
+    def _trim_removed(self) -> None:
+        while len(self._removed) > self.UNDO_REMOVE_BATCHES:
+            self._removed.pop(0)
+        total = lambda: sum(len(d) for b in self._removed for _k, _a, d, _i in b)
+        while len(self._removed) > 1 and total() > self.UNDO_REMOVE_BYTES:
+            self._removed.pop(0)
+
+    def last_removed(self) -> List[Tuple[str, Attachment]]:
+        """The ``(kind, record)`` pairs the next :meth:`restore_removed`
+        would bring back (empty when there is nothing to undo)."""
+        return [(k, a) for k, a, _d, _i in (self._removed[-1] if self._removed else [])]
+
+    def last_removed_batch(self):
+        """The newest removal as :meth:`take_attachments` kept it (what
+        :meth:`restore_batch` / :meth:`retake_batch` take), or None."""
+        return self._removed[-1] if self._removed else None
+
+    def restore_removed(self) -> List[Tuple[str, Attachment]]:
+        """Undo the latest :meth:`take_attachments`: every item of it comes
+        back where it was. A log is not run through the log cap again (it was
+        kept when it was removed). Returns what was restored; empty when there
+        was nothing to undo."""
+        if not self._removed:
+            return []
+        return self.restore_batch(self._removed[-1])
+
+    def restore_batch(self, batch) -> List[Tuple[str, Attachment]]:
+        """Undo one removal (a batch from :meth:`last_removed_batch`), not
+        necessarily the newest: its items come back where they were."""
+        for i, b in enumerate(self._removed):
+            if b is batch:
+                del self._removed[i]
+                break
+        kinds = self._att_kinds()
+        back = []
+        for kind, a, data, index in reversed(batch):    # last removed goes in first
+            coll, lst = kinds[kind]
+            if any(x.id == a.id for x in lst):
+                continue                                # something already holds the id
+            lst.insert(min(index, len(lst)), a)
+            self._blobs[self._att_path(coll, a)] = data
+            back.append((kind, a))
+        if back:
+            self._touch()
+        back.reverse()
+        return back
+
+    def retake_batch(self, batch) -> List[Tuple[str, Attachment]]:
+        """Redo a removal that :meth:`restore_batch` took back: the same items
+        go out again, and it is undoable again."""
+        kinds = self._att_kinds()
+        gone = []
+        for kind, a, _data, _index in batch:
+            coll, lst = kinds[kind]
+            if any(x.id == a.id for x in lst):
+                self._remove_att(coll, lst, a.id)
+                gone.append((kind, a))
+        if not any(b is batch for b in self._removed):
+            self._removed.append(batch)
+            self._trim_removed()
+        return gone
 
     def log_bytes(self, lid: str) -> bytes:
         a = next(a for a in self.logs if a.id == lid)

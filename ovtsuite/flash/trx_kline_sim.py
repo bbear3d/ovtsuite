@@ -23,7 +23,7 @@ their existing TP2.0/CAN service logic unchanged -- pick with ``make_responder``
   mirroring :mod:`ovtsuite.flash.kwp`), with half-duplex self-echo handling,
 * the init handshake answered from the ECU side -- ISO 14230 **fast init**
   (StartCommunication) cleanly, 5-baud slow init best-effort,
-* **baud escalation** (OUR flasher's, not ODIS): OVT-Suite raises the K-line
+* **baud escalation** (OUR flasher's, not the vendor tool): OVT-Suite raises the K-line
   with a StartDiagnosticSession carrying a trailing speed byte --
   ``10 89 <speed>`` (diag.py `_raise_baud` / `SPEEDS`): 0x87 -> 124800,
   0xA7 -> 244898 (0x00 = stay 10400). The sim answers the session positive at
@@ -80,7 +80,7 @@ SLOW_INIT_KEYBYTES = (0x6B, 0x8F)   # KB1,KB2 = keyword 0x8F6B -> KWP2000 (>=200
 #: StartDiagnosticSession with a trailing speed byte -- ``10 89 <speed>`` --
 #: raises the link; the ECU replies ``50 89`` at the OLD baud, then both switch.
 #: 0x00 = Low (stay 10400); only the faster ones actually re-baud here.
-#: (ODIS does NOT escalate; OUR flasher does -- this is the real command.)
+#: (the vendor tool does NOT escalate; OUR flasher does -- this is the real command.)
 SPEED_BAUDS = {0x87: 124800, 0xA7: 244898}
 
 #: Per-variant geometry. ``size`` is the full-flash image size the sim pads to;
@@ -318,7 +318,7 @@ class BaudRaise:
     carries a trailing speed byte -- ``10 <sub> <speed>`` (diag.py `_raise_baud`
     / `SPEEDS`): speed 0x87 -> 124800, 0xA7 -> 244898 (0x00 = Low, no change).
     The ECU answers the session positive at the OLD baud, then both ends switch
-    (the flasher confirms with a 21 01 at the new rate). ODIS does NOT escalate;
+    (the flasher confirms with a 21 01 at the new rate). The vendor tool does NOT escalate;
     our flasher does. Override ``detector`` / ``speeds`` for a different scheme."""
     detector: Optional[Callable[[bytes], Optional[int]]] = None
     speeds: Dict[int, int] = field(default_factory=lambda: dict(SPEED_BAUDS))

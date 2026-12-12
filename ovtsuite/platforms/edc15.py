@@ -26,7 +26,7 @@ so its checksums cannot be checked or corrected and it cannot be flashed.
 
 import re
 
-#: The V4.1 dataset signature every EDC15VM+/P calibration dataset starts with.
+#: The EDC15 dataset signature every EDC15VM+/P calibration dataset starts with.
 DATASET_SIG = b"\xF9\x67" + b"\xFF" * 6 + b"V4.1"
 
 #: The first ten bytes of an MSA15/EDC15V dataset; the version digit follows,
@@ -97,7 +97,7 @@ def is_v3_sets_only(data: bytes) -> bool:
 
 
 def detect(data: bytes) -> bool:
-    """True when ``data`` is an EDC15 image: a V4.1 dataset signature on a 4 KB
+    """True when ``data`` is an EDC15 image: an EDC15 dataset signature on a 4 KB
     boundary in a plausible C167 flash size, or an MSA15/EDC15V 256 KB image
     with a V3 dataset on a 32 KB boundary (or that image's calibration sets on
     their own), or a 512 KB image of the first EDC15P software with a P2 one."""
@@ -112,19 +112,19 @@ def detect(data: bytes) -> bool:
 
 
 def is_v3(data: bytes) -> bool:
-    """An MSA15/EDC15V image (no V4.1 dataset)."""
+    """An MSA15/EDC15V image (no EDC15 dataset)."""
     return bool(datasets_v3(data))
 
 
 def datasets(data: bytes):
-    """Offsets of every dataset signature: V4.1 ones on 4 KB boundaries, or
+    """Offsets of every dataset signature: EDC15 ones on 4 KB boundaries, or
     the MSA15/EDC15V ones, or the first EDC15P software's P2 ones."""
     v3 = datasets_v3(data) or datasets_v3_sets_only(data)
     if v3:
         return v3
-    v41 = [off for off in range(0, len(data) - len(DATASET_SIG), 0x1000)
+    std = [off for off in range(0, len(data) - len(DATASET_SIG), 0x1000)
            if data[off:off + len(DATASET_SIG)] == DATASET_SIG]
-    return v41 or datasets_p2(data)
+    return std or datasets_p2(data)
 
 
 # MSA15 / EDC15V idents ("038906018S  1,9l R4 EDC  SG  1621"): they read only

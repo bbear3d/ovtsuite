@@ -634,7 +634,8 @@ def bring_to_front(win, ws=None) -> None:
     try:
         main = getattr(ws, "win", None)
         tabs = getattr(main, "tabs", None)
-        if isinstance(tabs, QtWidgets.QTabWidget) and isinstance(ws, QtWidgets.QWidget)                 and tabs.indexOf(ws) >= 0 and tabs.currentWidget() is not ws:
+        if isinstance(tabs, QtWidgets.QTabWidget) and isinstance(ws, QtWidgets.QWidget) \
+                and tabs.indexOf(ws) >= 0 and tabs.currentWidget() is not ws:
             tabs.setCurrentWidget(ws)
         if isinstance(main, QtWidgets.QWidget) and main.isMinimized():
             main.showNormal()

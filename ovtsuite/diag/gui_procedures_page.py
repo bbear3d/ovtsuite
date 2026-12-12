@@ -301,8 +301,10 @@ def _primary_spec(kind: str, spec, i: int) -> CardSpec:
         title = str(d.get("title") or "Live readings")
         sub = str(d.get("text") or "")
         if not sub and gl:
-            sub = "Group %s for %s s." % (", ".join("%03d" % int(x) for x in gl if str(x).isdigit()),
-                                          ("%g" % float(d.get("seconds") or 15)))
+            from .procedures import _live_seconds     # "until done" is a valid length: no number
+            secs = _live_seconds(d.get("seconds"))
+            sub = "Group %s %s." % (", ".join("%03d" % int(x) for x in gl if str(x).isdigit()),
+                                    ("for %g s" % secs) if secs > 0 else "until you press Finish")
         return CardSpec("live", title, sub, [i])
     if kind == "choose":
         opts = d.get("options") or {}

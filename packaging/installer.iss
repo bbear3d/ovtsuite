@@ -311,8 +311,14 @@ Type: filesandordirs; Name: "{app}\modules"
 [Files]
 #include "addon_ftdi.iss"
 [Files]
-; the J2534 USB driver task (both the full and the base installer); see its header
+; The J2534 USB driver tasks (WinUSB for an OpenPort / SM2, and OVT-Suite's J2534 DLL for
+; other programs) ship in their own add-on, j2534_driver_installer.iss (build.ps1
+; -Installers j2534-driver). Only a build with /DBundleUsbDriver (build.ps1
+; -BundleUsbDriver) puts them back into the full and the base installer.
+#ifdef BundleUsbDriver
+[Files]
 #include "addon_usbdriver.iss"
+#endif
 #ifdef ModulesInclude
 [Files]
 #include "modules_eula.iss"

@@ -54,6 +54,8 @@ import os
 import sys
 import threading
 
+from . import branding
+
 ACTIVITY_LATENCY_CRITICAL = 0xFF00000000              # NSActivityLatencyCritical
 ACTIVITY_IDLE_SYSTEM_SLEEP_DISABLED = 1 << 20
 # NSActivityUserInitiatedAllowingIdleSystemSleep: UserInitiated minus the sleep bit
@@ -377,7 +379,7 @@ def end_thread():
 
 
 @contextlib.contextmanager
-def realtime_session(why: str = "OVT-Suite is talking to a control unit", *,
+def realtime_session(why: str = branding.APP_NAME + " is talking to a control unit", *,
                      keep_awake: bool = True, time_critical: bool = True):
     """Hold the OS to prompt timing (and, with ``keep_awake``, off sleep) for the block."""
     stack = contextlib.ExitStack()

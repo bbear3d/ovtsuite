@@ -63,6 +63,38 @@ CAN frames of a Cluster or ABS read, for a security exchange say, turn on the
   unit answers, and on which CAN id. Nothing is read or changed. While it is ticked the
   **Advanced** section stays open.
 
+## VDO cluster (K-line)
+
+With **Cluster (VDO K-line)** selected, **Advanced** adds three read-only
+tools for the cluster's two separate memories: its own (main-CPU) memory,
+and the display controller's (NEC) memory, which holds a mask ROM and RAM of
+its own. None of these is needed for an ordinary **Read EEPROM** / **Write
+EEPROM**.
+
+- **Read cluster memory...** reads a range of the cluster's own memory —
+  its internal ROM and its RAM share this one 24-bit address space — after
+  asking for a start address and byte count in hex (for example `0000
+  10000`). It paces like **Read EEPROM**, so a large range takes a while.
+- **Read NEC ROM/RAM (low 64 KB)** reads the display controller's whole
+  low bank, 0x0000–0xFFFF, in one go: its mask ROM for most of the window,
+  and, near the top of it, its RAM. On a 64 KB NEC chip this is everything;
+  on a 128 KB chip it is only the low half.
+- **Read NEC ROM (high bank, 128 KB chips)...** reads the upper 64 KB of a
+  128 KB NEC chip, which the display controller's own read command cannot
+  otherwise reach. It is **experimental and invasive**: while each chunk is
+  read, it briefly redirects one display task's own return address on the
+  NEC itself to run a small routine it places in the NEC's own RAM, then
+  restores the return address. If the firmware does not carry the one
+  signature this technique recognises, nothing is written and it reports
+  that cleanly; if something does go wrong partway and the display does not
+  recover by itself once the read finishes, a power cycle clears it. Asks
+  for an upper-bank start offset and length in hex — the real NEC address is
+  the offset plus 0x10000 — so a dump can be resumed in pieces. Bench
+  cluster only.
+
+All three save the read as a project attachment, or as a file when there is
+no project open, the same way EDC15's **Read internal ROM** does.
+
 ## Tracing a session
 
 When a read or write fails and the message does not say why, the **flash

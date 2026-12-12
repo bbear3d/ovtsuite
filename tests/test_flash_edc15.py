@@ -69,6 +69,9 @@ class MockEdc15:
         self.stage = None
         self.counter = 0
         self.expect_raw = 0           # raw bytes the loader is waiting for (eeprom pairs)
+        self.eeprom_runs = []         # pairs in each 0xA9/0xAA command received
+        self.eeprom_skip_once = set() # addresses whose next write is lost
+        self.eeprom_skip_always = set()
         self.raw_pairs_page = None
         self.log = []
         self.erased = []
@@ -286,7 +289,11 @@ class MockEdc15:
             self.expect_raw = 0
             base = 0x100 if self.raw_pairs_page else 0
             for i in range(0, len(raw), 2):
-                self.eeprom[base + raw[i]] = raw[i + 1]
+                addr = base + raw[i]
+                if addr in self.eeprom_skip_once:
+                    self.eeprom_skip_once.discard(addr)
+                elif addr not in self.eeprom_skip_always:
+                    self.eeprom[addr] = raw[i + 1]
             self.rx += bytes([0x01, 0x76, 0x77])
             return True
         n = p[0]
@@ -330,6 +337,7 @@ class MockEdc15:
         elif svc in (0xA9, 0xAA):
             self.raw_pairs_page = svc == 0xAA
             self.expect_raw = data[0] * 2
+            self.eeprom_runs.append(data[0])
             self.rx += bytes([0x01, 0x76, 0x77])
         else:
             raise AssertionError("unexpected loader command 0x%02X" % svc)
@@ -603,6 +611,59 @@ def test_eeprom_write_diff_and_verify():
     assert bytes(ecu.eeprom) == bytes(new)
 
 
+def test_eeprom_force_full_write_sends_every_byte():
+    flash, ecu = _make()
+    image = bytes(ecu.eeprom)                       # nothing differs
+    flash.connect("V", "Low", loader="eeprom")
+    back, changed = flash.write_eeprom(image, force_full=True)
+    assert changed == 512 and back == image and bytes(ecu.eeprom) == image
+
+
+def test_eeprom_write_batches_the_pairs_and_pauses_after_each():
+    """One command a page, not one a byte -- but the loader does not read the UART
+    while the EEPROM finishes a write, so the host pauses after every pair of a
+    command but the last (whose reply ends it)."""
+    import time as _t
+    pauses = []
+    real = _t.sleep
+    _t.sleep = lambda s: pauses.append(s) if s == E.EEPROM_PAIR_PAUSE else None
+    try:
+        flash, ecu = _make()
+        new = bytearray(ecu.eeprom)
+        for a in (0x10, 0x11, 0x12, 0x1BF, 0x1C0, 0x1C1):  # both pages, adjacent bytes
+            new[a] ^= 0xFF
+        flash.connect("V", "Low", loader="eeprom")
+        pauses.clear()                         # the loader upload has its own 25 ms waits
+        back, changed = flash.write_eeprom(bytes(new))
+    finally:
+        _t.sleep = real
+    assert changed == 6 and back == bytes(new)
+    assert ecu.eeprom_runs == [3, 3]
+    assert len(pauses) == 4                    # 2 pairs of each 3-pair command
+
+
+def test_eeprom_write_rewrites_a_byte_that_did_not_take_one_at_a_time():
+    flash, ecu = _make()
+    ecu.eeprom_skip_once = {0x11}              # the first write of this byte is lost
+    new = bytearray(ecu.eeprom)
+    for a in (0x10, 0x11, 0x12):
+        new[a] ^= 0xFF
+    flash.connect("V", "Low", loader="eeprom")
+    back, changed = flash.write_eeprom(bytes(new))
+    assert changed == 3 and back == bytes(new)
+    assert ecu.eeprom_runs == [3, 1]           # then the one missing byte alone
+
+
+def test_eeprom_write_fails_when_a_byte_never_takes():
+    flash, ecu = _make()
+    ecu.eeprom_skip_always = {0x11}
+    new = bytearray(ecu.eeprom)
+    new[0x11] ^= 0xFF
+    flash.connect("V", "Low", loader="eeprom")
+    with pytest.raises(E.KLineError, match="verify failed"):
+        flash.write_eeprom(bytes(new))
+
+
 def test_eeprom_info_decodes():
     ee = bytearray(512)
     ee[0x12E:0x130] = (1234).to_bytes(2, "little")
@@ -857,3 +918,42 @@ def test_1m_sector_checksums_use_the_same_split_windows():
     f._sector_checksum_ecu(0x80000, 0x90000)             # first upper sector
     f._sector_checksum_ecu(0xFC000, 0x100000)            # boot sector
     assert asked == [(0x170000, 0x180000), (0x080000, 0x090000), (0x0FC000, 0x100000)]
+
+
+def test_eeprom_write_of_only_the_changes_leaves_the_rest_of_the_ecu_alone():
+    """The file differs from the ECU in many places (another car's immobiliser
+    data, say), but only what was edited in it -- compared with the EEPROM it
+    was edited from -- is written; the rest stays as the ECU has it."""
+    flash, ecu = _make()
+    ecu_before = bytes(ecu.eeprom)
+    original = bytearray(ecu.eeprom)
+    for a in range(0x120, 0x130):
+        original[a] ^= 0x5A                         # the file's other differences
+    edited = bytearray(original)
+    edited[0x1BF:0x1C3] = b"\x40\x42\x0F\x00"       # the edit: the odometer
+    flash.connect("V", "Low", loader="eeprom")
+    back, changed = flash.write_eeprom(bytes(edited), changes_from=bytes(original))
+    want = bytearray(ecu_before)
+    want[0x1BF:0x1C3] = b"\x40\x42\x0F\x00"
+    assert bytes(ecu.eeprom) == bytes(want) and back == bytes(want)
+    assert changed <= 4 and changed > 0
+
+
+def test_eeprom_write_of_only_the_changes_skips_what_the_ecu_already_holds():
+    flash, ecu = _make()
+    original = bytes(ecu.eeprom)
+    edited = bytearray(original)
+    edited[0x10] ^= 0xFF
+    edited[0x11] ^= 0xFF
+    ecu.eeprom[0x10] = edited[0x10]                 # the ECU already has one of them
+    flash.connect("V", "Low", loader="eeprom")
+    back, changed = flash.write_eeprom(bytes(edited), changes_from=original)
+    assert changed == 1 and ecu.eeprom_runs == [1]
+    assert bytes(ecu.eeprom) == bytes(edited)
+
+
+def test_eeprom_write_of_only_the_changes_with_none_made_writes_nothing():
+    flash, ecu = _make()
+    flash.connect("V", "Low", loader="eeprom")
+    back, changed = flash.write_eeprom(bytes(ecu.eeprom), changes_from=bytes(ecu.eeprom))
+    assert changed == 0 and ecu.eeprom_runs == []

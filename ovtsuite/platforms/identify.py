@@ -15,7 +15,7 @@ do (2,000+ images, see docs/MODULES_PLAN.md):
    ``hvac=True``;
 2. VDO -- a cluster EEPROM size (512 bytes to 2 KB) with a cluster layout's
    anchors;
-3. EDC15 -- a V4.1 dataset signature;
+3. EDC15 -- an EDC15 dataset signature;
 4. ZF 8HP -- a ZF block descriptor placing itself at a calibration base;
 5. ZF 6HP -- ZF ident block or shift-schedule family, EDC16 descriptor absent;
 6. Aisin -- the 09D checksum descriptor or the TR-80 block trailers;
@@ -217,6 +217,13 @@ def _eeprom_facts(pid: str, data: bytes) -> Dict[str, str]:
                 if len(vin) == 17 and vin.isalnum():
                     out["vin"] = vin
                     out["variant"] = "VIN " + vin
+            elif f.key == "hw_part":
+                # the control unit's own part number (EDC16): what names a
+                # read that holds only the EEPROM
+                hw = " ".join(str(lay.get(bytes(data), f)).split())
+                if len(hw.replace(" ", "")) >= 9 and all(
+                        c.isalnum() or c == " " for c in hw):
+                    out["hw_part"] = hw
     except Exception:
         pass
     return out
@@ -236,12 +243,36 @@ def identify_read(data: bytes) -> Identity:
     return identify(data)
 
 
+def identify_for_name(data: bytes) -> Identity:
+    """What names (and describes) a read: :func:`identify_read`, or -- when the
+    read has no main image to go by, only the internal flash or the EEPROM (a
+    BDM read of one of them) -- what that part says: the MPC's part and
+    software, the EEPROM's hardware part number."""
+    ident = identify_read(data)
+    if read_name(ident, ""):
+        return ident
+    from .. import container as _cont
+    data = bytes(data)
+    if _cont.format_for_magic(data[:0x30]) is None:
+        return ident
+    try:
+        c = _cont.Container.from_bytes(data)
+        for blob in (c.mpc(), c.eeprom()):
+            if blob:
+                got = identify(blob)
+                if read_name(got, ""):
+                    return got
+    except Exception:
+        pass
+    return ident
+
+
 def read_name(ident: Identity, fallback: str) -> str:
     """A read's name from what it is: platform, part number, software
     ("EDC16 03G906016GC P475AAXQ"), or ``fallback`` when the binary names no
     part."""
     f = ident.facts
-    part = f.get("part") or f.get("ident")
+    part = f.get("part") or f.get("ident") or f.get("hw_part")
     if not ident.known or not part:
         return fallback
     head = _platform(ident.platform).short + f.get("family", "")

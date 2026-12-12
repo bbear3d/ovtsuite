@@ -163,3 +163,10 @@ def test_an_open_ended_live_step_runs_until_finish():
     d._on_ask("live_start", {"title": "t", "seconds": 10})
     assert d.skip_btn.text() == "Skip the rest of this step"
     d.close()
+
+
+def test_layout_for_the_distributor_pump_ecus_only():
+    assert R.layout_for("038906012CP", "edc15") == "edc15vm"
+    assert R.layout_for("038 906 012 A") == "edc15vm"
+    assert R.layout_for("038906019GQ", "edc15") is None          # a unit-injector EDC15
+    assert R.layout_for("038906012CP", "edc16") is None and R.layout_for(None) is None

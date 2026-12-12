@@ -146,6 +146,10 @@ def _add_history(project: Project, sid: str, images: Images, log_text: str,
     ``PATCH`` records -- what Remove patch reads) in its checkpoint; text that
     belongs to no migrated save is kept as an attachment."""
     from .sessionbridge import _blocks_of
+    from . import companions as _co
+    # a fresh file's EEPROM / MPC become companion sets directly, not copies
+    # in the flash's root that a split would then leave behind as history
+    peeled = _co.peel(project, sid, images) if not log_text else {}
     chain = legacy_chain(images, log_text) if log_text else [({}, images)]
     migrated = {r.get("id") for r, _s in chain[1:]}
     by_id, rest = {}, []
@@ -187,6 +191,8 @@ def _add_history(project: Project, sid: str, images: Images, log_text: str,
                                ("\n".join(rest) + "\n").encode("utf-8"),
                                set_id=sid, note="change log migrated from %s"
                                % source.get("file", "the imported file"))
+    if peeled:
+        _co.attach_peeled(project, sid, peeled, source=source)
     return head, b.id
 
 
@@ -599,7 +605,10 @@ def _ols_picks(wf, which) -> List[int]:
         return list(range(n))
     if isinstance(which, int):
         which = [which]
-    picks = sorted({int(i) for i in which})
+    try:
+        picks = sorted({int(i) for i in which})
+    except (TypeError, ValueError):
+        raise ImportRefused("%r is not a list of WinOLS version numbers" % (which,))
     if not picks or picks[0] < 0 or picks[-1] >= n:
         raise ImportRefused("the WinOLS project holds %d version%s; "
                             "%s is not one of them"
@@ -987,9 +996,12 @@ def import_read(project: Project, data: bytes, name: str, *,
         specs.append(_member("eeprom", "eeprom", ident.platform))
         images["eeprom"] = bytes(eeprom)
     _ensure_members(project, s, specs)
+    from . import companions as _co
+    peeled = _co.peel(project, s.id, images)
     project.add_root(s.id, images, kind="read", label=label, source=src,
                      branch="Stock" if into_set is None else label)
-    from . import companions as _co
+    if peeled:
+        _co.attach_peeled(project, s.id, peeled, label="Read", source=src)
     if held is not None and into_set is not None:
         from . import importparts as _ip
         held.update(_ip.held_linked(project, s.id, _new_branch(s, seen)))

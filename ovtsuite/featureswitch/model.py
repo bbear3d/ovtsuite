@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Feature switches: what a feature bundle is, and where the bundles come from.
+"""Function switches: what a feature bundle is, and where the bundles come from.
 
 A *feature* is a bundle of calibration parameters changed together (A/C,
 cruise, the CAN partners of a standalone chassis, ...), not a single switch.

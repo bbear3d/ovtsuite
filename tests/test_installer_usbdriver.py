@@ -3,8 +3,9 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The J2534 USB driver task of the full and base installers
-(packaging/addon_usbdriver.iss, included by packaging/installer.iss).
+"""The J2534 USB driver tasks of the full and base installers when they are built with
+them (packaging/addon_usbdriver.iss, included by packaging/installer.iss only with
+/DBundleUsbDriver; by default they ship in the add-on, j2534_driver_installer.iss).
 
 Offline: pins what the wizard promises -- the task is offered unticked and set
 by what is plugged in, a hand-ticked task asks for the cable and offers a
@@ -26,9 +27,16 @@ BS = chr(92)
 ADDON = _read("packaging", "addon_usbdriver.iss")
 
 
-def test_both_installers_include_it_and_the_tool_installers_do_not():
-    assert '#include "addon_usbdriver.iss"' in _read("packaging", "installer.iss")
+def test_only_a_bundled_build_includes_it_and_the_tool_installers_never_do():
+    """The driver ships in its own add-on (j2534_driver_installer.iss); the full and the base
+    installer take it only when built with /DBundleUsbDriver (build.ps1 -BundleUsbDriver)."""
+    iss = _read("packaging", "installer.iss")
+    inc = iss.index('#include "addon_usbdriver.iss"')
+    gate = iss.rindex("#ifdef BundleUsbDriver", 0, inc)
+    assert "#endif" not in iss[gate:inc]
     assert "addon_usbdriver" not in _read("packaging", "tool_installer.iss")
+    build = _read("build.ps1")
+    assert "[switch]$BundleUsbDriver" in build and "'/DBundleUsbDriver'" in build
 
 
 def test_the_task_is_unticked_until_a_cable_without_a_driver_is_found():
@@ -65,8 +73,11 @@ def test_the_engine_is_shipped_and_run_elevated():
     assert "-Replace" in engine
 
 
-def test_the_task_is_documented():
-    assert "Install OVT-Suite J2534 drivers" in _read("ovtsuite", "data", "help", "installing.md")
+def test_the_add_on_is_documented():
+    page = _read("ovtsuite", "data", "help", "installing.md")
+    assert "## The J2534 USB driver add-on" in page
+    assert "OVTSuite-J2534Driver-<version>-setup.exe" in page
+    assert "Register the OVT-Suite J2534 driver for other J2534 programs" in page
 
 
 def test_an_up_to_date_driver_is_not_looked_for_or_reinstalled():

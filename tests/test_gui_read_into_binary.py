@@ -280,7 +280,23 @@ def test_a_read_identical_to_the_latest_version_is_refused_and_asked_again(
     assert s.branches[0].head == head and len(s.checkpoints) == 1
 
 
-def test_unsaved_changes_in_the_tab_keep_a_version_from_replacing_its_latest(
+def _unsaved_answer(monkeypatch, button):
+    """Answer the "Unsaved changes" question with ``button`` (a
+    StandardButton; None: Cancel); the read prompt as :func:`_answer` does."""
+    SB = QtWidgets.QMessageBox.StandardButton
+    asked = []
+    inner = QtWidgets.QMessageBox.exec
+
+    def _exec(box):
+        if box.windowTitle() == "Unsaved changes":
+            asked.append(box.text())
+            return button if button is not None else SB.Cancel
+        return inner(box)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", _exec)
+    return asked
+
+
+def test_unsaved_changes_in_the_tab_cancelled_add_nothing_and_ask_again(
         win, project, monkeypatch, warned):
     doc, base = project
     s = doc.project.sets[0]
@@ -288,10 +304,46 @@ def test_unsaved_changes_in_the_tab_keep_a_version_from_replacing_its_latest(
     assert win.current.is_dirty()
     head = s.branches[0].head
     _answer(monkeypatch, "Add as a new version", "Add as a branch")
+    asked = _unsaved_answer(monkeypatch, None)
     assert win.load_from_image(_edited(base, 0x52), "read 2")
-    assert warned and "unsaved changes" in warned[0]
+    assert asked and "unsaved changes" in asked[0] and not warned
     assert s.branches[0].head == head                    # no version went in
     assert len(s.branches) == 2                          # the branch did
+
+
+def test_unsaved_changes_in_the_tab_can_be_discarded(win, project, monkeypatch):
+    doc, base = project
+    s = doc.project.sets[0]
+    win.current.primary.edit_bytes(0x10, b"\x55")
+    head = s.branches[0].head
+    _answer(monkeypatch, "Add as a new version")
+    _unsaved_answer(monkeypatch, QtWidgets.QMessageBox.StandardButton.Discard)
+    assert win.load_from_image(_edited(base, 0x52), "read 2")
+    ws = win.current
+    assert not ws.is_dirty()
+    b = s.branches[0]
+    assert b.head != head and s.checkpoint(b.head).parent == head
+    assert bytes(ws.primary.binfile.data)[0x10] != 0x55
+
+
+def test_unsaved_changes_in_the_tab_can_be_saved_first(
+        win, project, monkeypatch, tmp_path):
+    doc, base = project
+    doc.path = str(tmp_path / "p.ovt")                  # saved without Save As
+    s = doc.project.sets[0]
+    win.current.primary.edit_bytes(0x10, b"\x55")
+    head = s.branches[0].head
+    _answer(monkeypatch, "Add as a new version")
+    _unsaved_answer(monkeypatch, QtWidgets.QMessageBox.StandardButton.Save)
+    assert win.load_from_image(_edited(base, 0x52), "read 2")
+    ws = win.current
+    assert not ws.is_dirty()
+    b = s.branches[0]
+    saved = s.checkpoint(b.head).parent             # the edit, then the read
+    assert saved != head and s.checkpoint(saved).parent == head
+    # the edit is kept in its version; the tab shows the read on top of it
+    assert doc.project.state(s.id, saved)[s.members[0].id][0x10] == 0x55
+    assert bytes(ws.primary.binfile.data)[0x52] == 0xA5
 
 
 def test_the_flasher_tells_the_window_how_long_the_read_took(win, monkeypatch):
@@ -342,7 +394,7 @@ def test_an_eeprom_read_says_its_size_and_time_and_keeps_them(
     asked = _answer(monkeypatch, "Cancel")
     assert not win.load_eeprom_read(eeprom, "ee", took=7.0)
     assert asked[0]["text"].startswith("<b>Read 512 bytes in 0:07 (73 B/s)</b>")
-    _answer(monkeypatch, "Open as a new project")
+    _answer(monkeypatch, "New project")
     assert win.load_eeprom_read(eeprom, "ee", took=7.0)
     from ovtsuite import gui_project as gp
     docs = gp.docs(win)
@@ -372,3 +424,78 @@ def test_every_read_hook_of_the_window_is_told_the_time(win, monkeypatch):
     finally:
         d.close()
     assert seen == [("backup", 12.5), ("ee", 12.5)]
+
+
+@pytest.fixture
+def no_eeprom_editor(G, monkeypatch):
+    """An EEPROM tab opens the (modal) EEPROM editor by itself: not here."""
+    monkeypatch.setattr(G.Workspace, "open_own_eeprom_editor",
+                        lambda self, *a, **k: None)
+    yield
+    # the editor is opened on a timer: let it fire while it is still patched,
+    # not in a later test (where a real modal editor would hang the run)
+    QtWidgets.QApplication.processEvents()
+
+
+def _eeprom15(odo=12345):
+    """A checksummed EDC15 EEPROM, told apart by its VIN's last digits."""
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_eeprom_pairing import eeprom15
+    return eeprom15(vin=b"WVWZZZ1JZ3W%06d" % odo)
+
+
+def test_an_eeprom_read_offers_a_version_or_branch_of_the_projects_eeprom(
+        win, monkeypatch, no_eeprom_editor):
+    """Like a flash read: with a project holding an EEPROM in front, the
+    EEPROM read can go on as a new version or a branch of it."""
+    from ovtsuite import gui_project as gp
+    first = _eeprom15()
+    _answer(monkeypatch, "Open as a new project")
+    assert win.load_eeprom_read(first, "ee")
+    doc = gp.docs(win)[-1]
+    (s,) = doc.project.sets
+    asked = _answer(monkeypatch, "Add as a new version")
+    assert win.load_eeprom_read(_eeprom15(odo=23456), "ee")
+    assert {"Add as a new version", "Add as a branch", "Add new binary to project",
+            "New project"} <= set(asked[0]["texts"])
+    assert len(doc.project.sets) == 1 and len(s.branches) == 1
+    assert doc.project.state(s.id, s.active.head)["eeprom"] == _eeprom15(odo=23456)
+    _answer(monkeypatch, "Add as a branch")
+    assert win.load_eeprom_read(_eeprom15(odo=34567), "ee")
+    assert len(s.branches) == 2
+    assert doc.project.state(s.id, s.branches[-1].head)["eeprom"] ==         _eeprom15(odo=34567)
+    # the same bytes again: refused, and asked again
+    asked = _answer(monkeypatch, "Add as a branch", "Cancel")
+    assert not win.load_eeprom_read(_eeprom15(odo=34567), "ee")
+    assert len([a for a in asked if a != "discard?"]) == 2
+    assert len(s.branches) == 2
+
+
+def test_an_eeprom_read_as_a_new_binary_is_linked_to_the_edc15_flash_in_front(
+        win, monkeypatch, no_eeprom_editor):
+    from ovtsuite import gui_project as gp
+    from ovtsuite.project import companions as co
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_eeprom_pairing import flash15
+    from ovtsuite.project import Project
+    from ovtsuite.project import importers as imp
+    proj = Project("p")
+    fl = imp.import_bytes(proj, flash15(), "flash.bin")
+    doc = gp.ProjectDoc(proj, None)
+    gp.docs(win).append(doc)
+    # (a synthetic flash does not open as a tab: one "in front" is enough)
+    from types import SimpleNamespace as NS
+    front = NS(project_ref=NS(doc=doc, sid=fl.id, branch=fl.active))
+    real = type(win).current
+    monkeypatch.setattr(type(win), "current", property(lambda self: front))
+    ask = gp.ask_read
+
+    def ask_read(*a, **k):                  # in front only until it is asked
+        monkeypatch.setattr(type(win), "current", real)
+        return ask(*a, **k)
+    monkeypatch.setattr(gp, "ask_read", ask_read)
+    asked = _answer(monkeypatch, "Add new binary to project")
+    assert win.load_eeprom_read(_eeprom15(), "ee")
+    assert "Add as a new version" not in asked[0]["texts"]  # no EEPROM yet
+    assert len(doc.project.sets) == 2
+    assert co.injected(doc.project, fl.id) == {"eeprom": _eeprom15()}

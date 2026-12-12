@@ -17,6 +17,7 @@ settings. For adding modules from inside the app, see [Modules](modules.md).
 | `OVTSuite-<Module>-<module version>-setup.exe` | One module, for an installed OVT-Suite or OVT Tools. `...-Checksum-...` is that module's checksum-only variant. |
 | `OVTFlasher-<version>-setup.exe`, `OVTSniffer-...`, `OVTLogger-...` | One standalone tool, without the main app. |
 | `OVTTools-<version>-setup.exe` | **OVT Tools**: the flasher, sniffer and logger together, without the main app. |
+| `OVTSuite-J2534Driver-<version>-setup.exe` | The **J2534 USB driver** add-on for a Tactrix OpenPort 2.0 or a Scanmatik SM2: Direct-USB, and OVT-Suite's J2534 driver for other programs. Not part of the other installers — see [The J2534 USB driver add-on](#the-j2534-usb-driver-add-on). |
 
 On Linux there is a `.deb` (and an `.rpm`) for the app, and a `.deb` per
 module — see [Linux](#linux).
@@ -48,8 +49,6 @@ module — see [Linux](#linux).
    | **Open OVT projects (.ovt) with OVT-Suite** | on | Double-clicking a project opens it in the app (in the window already open, when the app is running), and projects show the OVT project icon. The extension belongs to OVT-Suite alone. |
    | **Associate .bin files with OVT-Suite** | off | Adds OVT-Suite as the program for `.bin` files. `.bin` is used by many programs, so it is off unless you want it. |
    | **Offer OVT-Suite for WinOLS projects (.ols)** | off | Lists OVT-Suite under **Open with** for `.ols` files; opening one follows **Tools > Options > Projects and saving > Opening a WinOLS project**. `.ols` belongs to WinOLS, so nothing of WinOLS's own registration is changed: pick OVT-Suite as the default in Windows (**Open with > Choose another app > Always**) if you want double-click to use it. |
-   | **Install OVT-Suite J2534 drivers** | on only when a cable that has no driver yet is plugged in | Gives the cable Windows' own WinUSB driver so OVT-Suite drives it directly ("Direct-USB"); asks for administrator permission. Ticking it yourself opens a **Plug in your cable** page that looks for the cable and offers **Replace the maker's own driver** for a cable that already has Tactrix's or Scanmatik's. The maker's driver stays installed: **USB driver (OpenPort and SM2)** in the Start menu, or Uninstall (which asks), puts the cable back on it. See [J2534 devices](cables/j2534.md#the-scanmatik-sm2-usb-direct). |
-   | **Register the OVT-Suite J2534 driver for other J2534 programs** | off (on when an earlier install registered it) | Lists a cable that is on WinUSB as a J2534 device, so third-party programs can use it; asks for administrator permission. OVT-Suite itself never uses that entry: it drives the cable directly and leaves its own J2534 entries out of its device lists. |
    | **Download the EDC16 boot-sector database ...** | off | See [The boot-sector database](#the-boot-sector-database). Offered only when the installer was built with it. |
 
    Module packages (`.ovtmod`) are always associated: opening one installs
@@ -107,6 +106,26 @@ it.
 The app checks every module's signature and files each time it starts; the
 installer only places the files.
 
+## The J2534 USB driver add-on
+
+A Tactrix OpenPort 2.0 or a Scanmatik SM2 is driven directly ("Direct-USB")
+once it has Windows' own **WinUSB** driver. That driver, and OVT-Suite's own
+J2534 driver for other programs, come in their own installer,
+`OVTSuite-J2534Driver-<version>-setup.exe`; the main, base and tool installers
+do not include them. It asks for administrator permission.
+
+1. **Plug in your cable.** Setup looks for the OpenPort or SM2 (**Check
+   again**) and leaves a cable alone that already has a driver, unless you tick
+   **Also replace the maker's own driver**. The maker's driver stays
+   installed: **J2534 USB driver** in the Start menu, or Uninstall, puts the
+   cable back on it. See [J2534 devices](cables/j2534.md#the-scanmatik-sm2-usb-direct).
+2. **Register the OVT-Suite J2534 driver for other J2534 programs** (off; on
+   when it was registered before): lists a cable that is on WinUSB as a J2534
+   device, so third-party programs can use it. OVT-Suite itself never uses that
+   entry: it drives the cable directly and leaves its own J2534 entries out of
+   its device lists. **Register J2534 drivers (OpenPort and SM2)** and
+   **Deregister J2534 drivers** in the Start menu do the same later.
+
 ## The boot-sector database
 
 The EDC16 flasher's *virtual boot read* needs a database of EDC16 boot
@@ -140,14 +159,14 @@ The package installs:
 |---|---|
 | `/opt/ovtsuite/` | The app. Module packages add `/opt/ovtsuite/modules/<module>/`. |
 | `/usr/bin/ovtsuite` | The launcher: `ovtsuite` with no arguments opens the main window. |
-| Application menu | **OVT-Suite**, with its icon. |
+| Application menu | One entry, **OVT-Suite**, with its icon. It opens a small picker with the editor and each standalone tool (OVT Diag, Flasher, Logger, Simulator, Sniffer, Converter), as on macOS. |
 | File type | `.ovt` projects are known by name and by content (a renamed one too), open with OVT-Suite, and show the OVT project icon. |
 | `/usr/lib/udev/rules.d/70-ovtsuite.rules` | Cable access (below). |
 | `/usr/share/doc/ovtsuite/copyright` | The third-party notices (see [About and credits](about.md)). |
 
-The standalone tools have no menu entries on Linux; start them from a
-terminal with `ovtsuite --flasher`, `ovtsuite --logger`, `ovtsuite
---sniffer` or `ovtsuite --simulator`.
+The standalone tools are started from that picker. From a terminal,
+`ovtsuite --launcher` opens the picker, and `ovtsuite --diag`, `--flasher`,
+`--logger`, `--simulator`, `--sniffer` or `--converter` start a tool directly.
 
 ### Cable access (udev rule)
 

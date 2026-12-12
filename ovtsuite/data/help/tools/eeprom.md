@@ -56,9 +56,9 @@ installed.
 1. Double-click a value in the **Value** column and type the new one.
 2. Press Enter. The value is written to the field **and to every copy of
    it**, and the checksums that cover it are corrected.
-3. The changed value turns orange, and the changed bytes are highlighted in
-   the hex view below. The line under the hex view counts the changed bytes
-   and gives the checksum state.
+3. The changed value turns pale yellow and bold (changed, not applied yet),
+   and the changed bytes are highlighted in the hex view below. The line
+   under the hex view counts the changed bytes and gives the checksum state.
 
 An invalid entry (wrong length, out of range) is refused with a message and
 the field keeps its value. The window title gets a **\*** while there are
@@ -71,6 +71,38 @@ unsaved changes.
 | **Address** | Where the field is, with its copies in brackets, e.g. **0x145 (+0x165)**. **copies differ** in red means the copies do not agree -- something other than this editor wrote one of them. |
 | **Note** | What the value means and how to enter it. |
 
+## Comparing
+
+**Compare with** at the top chooses what the table on the right shows beside
+the fields. It lists the EEPROM's **original** (as read or imported) and its
+**five newest saved versions** (named as in the project's history, e.g. *EEPROM
+edit: VIN*), then **Another file...** (an EEPROM image of the same size);
+*(none)* hides the table.
+
+The comparison is the EEPROM tab's own, chosen the way it is for any other
+binary: **double-click a version of the EEPROM in the Project panel** (or
+right-click > **Compare with this version**), or **File > Compare with saved
+version**. That is how to compare with a version older than the five. The
+editor opens on the tab's comparison (the original at first) and lists it
+even when it is older; picking a version in the editor makes it the tab's
+comparison too. For an EEPROM linked to a flash, the flash's editor lists the
+original and the five newest and opens on the original; a version older than
+those is chosen on the EEPROM's own tab (double-click it in the panel).
+
+- A field whose value differs from the comparison has an **orange outline**,
+  in the fields and in the comparison. The outline stays after **Apply**: it
+  says what differs from the original, whereas the yellow says what you have
+  not applied yet.
+- Selecting cells in the fields selects the same cells in the comparison.
+- In the hex view the bytes that differ from the comparison are bold and
+  underlined (in orange where they are not also changed in the editor).
+- The line under the hex view counts the bytes that differ from it. The
+  **Immobiliser** box names the comparison's state when it is not the same.
+
+An EEPROM that is not in a project has the bytes it was loaded with (a
+backup's, or a `.edc15` / `.edc16` / `.dim`'s) to compare with. The hex view
+opens at the first byte that differs.
+
 ## Immobiliser On / Off
 
 Both layouts show an **Immobiliser** box above the fields with **On** and **Off** radio buttons. Clicking one writes the state into every copy and corrects the checksums, the same as editing the immobiliser field (clicking the one already ticked changes nothing); the box turns amber while it differs from the opened image. If the image holds a state that is neither (EDC15: record invalid, or an unknown byte), neither button is ticked and the status field shows the byte.
@@ -81,7 +113,7 @@ Both layouts show an **Immobiliser** box above the fields with **On** and **Off*
 |---|---|
 | **Apply** | Puts the edits into the tab as one undoable edit (**Edit > Undo** takes them out). **File > Save** keeps them in the project as a new version of its own, named for what changed (*EEPROM edit: VIN, Odometer*); the EEPROM's set keeps those versions, apart from the flash's. |
 | **Export...** | Writes the EEPROM alone as a `.bin`. The tab and the project are not changed by it. |
-| **Revert** | Goes back to the EEPROM as it was opened or last applied or saved. |
+| **Revert** | Goes back to the EEPROM as it was opened or last applied or saved (the comparison is unchanged). |
 | The layout's own | EDC15: **Virginize...**. EDC16: **Correct checksums**. See each module's page. |
 | **Write to ECU...** | Opens the flasher with this EEPROM ready to write (EDC15; the flasher does not write an EDC16 EEPROM). |
 | **Close** | Closes the editor. Changes to a project's EEPROM go into its tab even without **Apply**. |

@@ -462,11 +462,95 @@ def test_chart_decimates_and_repaints_at_most_every_150_ms(app):
                ["a", "b"])
     img = QtGui.QImage(300, 200, QtGui.QImage.Format_ARGB32)
     c.render(img)                           # the decimated path; must not raise
-    # rows arriving faster than the repaint interval arm one timer, not one repaint each
+    # rows arriving faster than the repaint interval: the first asks for a redraw at
+    # once (in the logging thread's gap), the rest wait for a later row or flush();
+    # never a timer that could fire while the next request is going out
+    asked = []
+    c.update = lambda *a: asked.append(1)
+    c._painted_at = 0.0
     for i in range(50):
         c.append(n * 0.2 + i, [1.0, 2.0])
-    assert c._repaint_timer.isActive()
+    assert asked == [1]
     assert len(c.times) == n + 50
+    assert getattr(c, "_repaint_timer", None) is None
+    c.flush()
+    assert asked == [1, 1]
+
+
+def _img(w=300, h=200):
+    from PySide6 import QtGui
+    return QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32)
+
+
+def test_chart_draws_only_in_the_gap_after_a_row(app):
+    c = GL.StripChart()
+    c.resize(300, 200)
+    c.set_data([0.0, 0.2], [[1.0, 2.0]], ["a"])
+    c.render(_img())
+    assert c._image_data == (id(c.times), 2)
+    # a row read just now: drawn
+    c._painted_at = 0.0
+    c.append(0.4, [3.0], age=0.002)
+    c.render(_img())
+    assert c._image_data == (id(c.times), 3)
+    # a row that reached the window late (the next request may be going out): kept,
+    # not drawn; a repaint meanwhile copies the strip as it was
+    c._painted_at = 0.0
+    c.append(0.6, [4.0], age=0.2)
+    c.render(_img())
+    assert c._image_data == (id(c.times), 3)
+    # the redraw asked for a row but only got to after its budget: not drawn either
+    c._painted_at = 0.0
+    c.append(0.8, [5.0])
+    c._row_deadline -= 1.0
+    c.render(_img())
+    assert c._image_data == (id(c.times), 3)
+    # a change of look (the cursor) is drawn whatever the time; so is flush()
+    c.cursor = 1
+    c.render(_img())
+    assert c._image_look[4] == 1
+    c.flush()
+    c.render(_img())
+    assert c._image_data == (id(c.times), 5)
+
+
+def test_chart_draws_a_flat_noisy_cell_quickly(app):
+    """At idle a near-flat cell's jitter is stretched to the full height; an
+    antialiased line wider than a pixel made that ~50x slower to draw."""
+    import random
+    import time as _t
+    rnd = random.Random(1)
+    c = GL.StripChart()
+    c.resize(1100, 180)
+    c.window = 30.0
+    c.set_data([i * 0.2 for i in range(150)],
+               [[800 + rnd.choice((-1, 0, 1)) for _ in range(150)] for _k in range(9)],
+               ["c%d" % k for k in range(9)])
+    c.render(_img(1100, 180))
+    t0 = _t.perf_counter()
+    for _ in range(5):
+        c.flush()
+        c.times = list(c.times)             # new data: drawn again
+        c.render(_img(1100, 180))
+    assert (_t.perf_counter() - t0) / 5 < 0.05
+
+
+def test_chart_live_view_off_keeps_rows_without_repainting(app):
+    c = GL.StripChart()
+    c.resize(300, 200)
+    c.set_data([0.0], [[1.0]], ["a"])
+    c.set_live(False)
+    asked = []
+    c.update = lambda *a: asked.append(1)
+    c._painted_at = 0.0
+    for i in range(10):
+        c.append(1.0 + i, [2.0])
+    assert asked == [] and len(c.times) == 11
+    del c.update
+    c.render(_img())                        # the frozen message; must not raise
+    c.update = lambda *a: asked.append(1)
+    c.set_live(True)
+    assert asked == [1]
 
 
 # ----------------------------------------------- OVT Logger: keep off-thread

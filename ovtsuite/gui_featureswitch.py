@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The Feature switches... window (:mod:`ovtsuite.featureswitch`).
+"""The Function switches... window (:mod:`ovtsuite.featureswitch`).
 
 Turn an engine ECU's functions on and off as parameter bundles. The bundles
 come from the platform's module (its ``features`` hook); a function that is
@@ -71,7 +71,7 @@ def _availability(s) -> Optional[str]:
     if getattr(s, "support", "full") != "full":
         return "Needs the platform's module and a definition for this file"
     if not M.feature_set(s).bundles:
-        return ("The installed module for this file has no feature switches "
+        return ("The installed module for this file has no function switches "
                 "(EDC15 and EDC16 engine ECUs have them)")
     if not _present_bundles(s):
         return "This file's definition places none of the feature parameters"
@@ -107,7 +107,7 @@ def _absent_bundles(s) -> List[tuple]:
 def open_for(ws):
     why = availability(ws)
     if why:
-        QtWidgets.QMessageBox.information(ws, "Feature switches", why)
+        QtWidgets.QMessageBox.information(ws, "Function switches", why)
         return None
     return ws.open_tool("featureswitch", lambda: FeatureSwitchDialog(ws))
 
@@ -241,7 +241,7 @@ def _grid_tip(row, limit: int = 24) -> str:
 
 
 class _TableView(QtWidgets.QDialog):
-    """A table a feature works through, viewed from the Feature switches
+    """A table a feature works through, viewed from the Function switches
     window: its cells now, or as the setting picked leaves them (changed
     cells shaded, the other value in their tooltip). Read only -- the
     window's setting is what writes them."""
@@ -332,7 +332,7 @@ class FeatureSwitchDialog(QtWidgets.QDialog):
         super().__init__(parent or ws)
         self.ws = ws
         self.session = ws.primary
-        self.setWindowTitle("Feature switches")
+        self.setWindowTitle("Function switches")
         from .gui_fit import fit_to_screen
         fit_to_screen(self, 1440, 720)
         self.bundles = _present_bundles(self.session)
@@ -1700,13 +1700,13 @@ class FeatureSwitchDialog(QtWidgets.QDialog):
         if warns:
             text += "\n\nNot written:\n" + "\n".join("  " + w for w in dict.fromkeys(warns))
         if QtWidgets.QMessageBox.question(
-                self, "Apply feature switches", text,
+                self, "Apply function switches", text,
                 QtWidgets.QMessageBox.StandardButton.Yes
                 | QtWidgets.QMessageBox.StandardButton.No,
                 QtWidgets.QMessageBox.StandardButton.Yes
         ) != QtWidgets.QMessageBox.StandardButton.Yes:
             return False
-        label = "Feature switches: " + ", ".join(w_[0].title for w_ in work)
+        label = "Function switches: " + ", ".join(w_[0].title for w_ in work)
         n = 0
         from . import resize as _rz
         mods_before = list(_rz.mods(self.session))
@@ -1724,7 +1724,7 @@ class FeatureSwitchDialog(QtWidgets.QDialog):
                                              "%s: fault paths" % b.title)
         except Exception as ex:
             QtWidgets.QMessageBox.warning(
-                self, "Feature switches", "Nothing was changed: %s" % ex)
+                self, "Function switches", "Nothing was changed: %s" % ex)
             return False
         self.pending.clear()
         for b in self.bundles:
@@ -1774,11 +1774,11 @@ class FeatureSwitchDialog(QtWidgets.QDialog):
             h = lw.tab_for(self.ws)
         except Exception as ex:                           # noqa: BLE001
             QtWidgets.QMessageBox.information(
-                self, "Feature switches", "The AI assistant is not available: %s" % ex)
+                self, "Function switches", "The AI assistant is not available: %s" % ex)
             return
         g = self._view_copies(b)[0]
         st = E.current_state(self.session, b, g)
-        q = ("Look at the feature switch \"%s\" (feature id %s) of tab %s with the "
+        q = ("Look at the function switch \"%s\" (feature id %s) of tab %s with the "
              "feature_switches tool. Explain what each of its settings does on this "
              "ECU, what the file is set to now (%s), and what changing it would do "
              "and risk. If I ask for a change, work it out with "

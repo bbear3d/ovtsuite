@@ -113,6 +113,29 @@ def test_actuator_sequence_and_groups_and_basic_settings():
     sess.close()
 
 
+def test_edc15_adaptation_keeps_the_value_as_sent_with_its_cells_and_acked_save():
+    """What a real EDC15 sends: the 16-bit value, a 0xE7 lead byte and four
+    measuring cells after it, refused until the login, a save answered by an
+    ACK. The value is shown as the module sends it."""
+    ecu = MockKw1281Module(address=0x01, baud=9600, part="038906012CP", desc="1,9l R4 EDC G540SG 2839",
+                           coding=2, wsc=66, edc15_adapt=True)
+    ecu.adaptation = {1: 0x7FDA, 3: 0x83E8}
+    sess = _session(ecu, "01")
+    with pytest.raises(Refused):                                # refused until the login
+        sess.adaptation_read(3)
+    assert sess.login(12345)
+    a = sess.adaptation_read(3)
+    assert a.value == 0x83E8 == 33768
+    assert [c.decoded[2] for c in a.cells] == ["0 rpm", "850.0 mg/stroke", "1275.0 mg/stroke", "4.8 %"]
+    assert sess.adaptation_read(1).value == 0x7FDA
+    s = sess.adaptation_save(3, 32768)
+    assert ecu.saved == [(3, 32768, 66)] and s.value == 32768
+    assert sess.adaptation_read(3).value == 32768
+    sess.adaptation_test(3, 33000)
+    assert ecu.tested == [(3, 33000)]
+    sess.close()
+
+
 def test_memory_reads_and_eeprom_write():
     ecu = MockKw1281Module()
     sess = _session(ecu)

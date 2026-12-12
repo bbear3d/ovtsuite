@@ -6,7 +6,9 @@ order: 40
 
 Choose **EDC16** for Bosch EDC16 TDI ECUs. They talk over **K-line** (a KKL
 cable or a J2534 device) or, the later ones, over **CAN-Bus** (TP 2.0; a J2534
-device or an OpenPort 2.0). Both transports offer the same buttons. The
+device or an OpenPort 2.0). Both transports offer the same buttons. A **BDM-100** cable on the
+ECU's debug port is a third transport, with the internal flash and EEPROM
+as well: see [EDC16 over BDM](bdm.md). The
 [EDC16 module](../modules/edc16/index.md) adds the tables and the checksum
 correction.
 
@@ -70,14 +72,16 @@ for each block:
 
 | Box | Region | Read | Write |
 |---|---|---|---|
-| **Boot** | The boot block (0x10000–0x3FEFF) | Not over the diagnostic port: filled from the boot database (below) | Highest risk; written first when ticked |
+| **Boot** | The boot block (0x10000–0x3FEFF) | Only on an ECU that shows it (an EDC16U34); otherwise filled from the boot database (below) | Highest risk; written first when ticked, always with Program and Calibration |
 | **Program** | The program area (0x40000–0x17FFFF) | Yes | Yes |
 | **Calibration** | The two calibration blocks (0x180000–0x1FFFFF) | Yes | Yes |
-| **MPC** | The processor's internal flash | Yes (0x404000–0x47FFFF) | Needs a set that holds it (a **Read full...**, or an imported `.dim`, `.edc16` or `.sgo` that carries it) |
+| **MPC** | The processor's internal flash | Where the ECU has one (not an EDC16U34): 0x400000–0x47FFFF | Needs a set that holds it (a **Read full...**, or an imported `.dim`, `.edc16` or `.sgo` that carries it) |
 
-- **Read full...** offers **Program**, **Calibration** and **MPC**, and
-  **Boot** when the boot database is installed. The first time, every block
-  that can be read is ticked.
+- **Read full...** offers every block, all ticked the first time. Which of
+  them this ECU gives out is found while it reads, so a block it does not have
+  is skipped without an error: an EDC16U31 has an MPC and no readable boot, an
+  EDC16U34 has a readable boot and no MPC. The result says what was read and
+  what this ECU does not give out.
 - **Write full...** offers only the blocks the file or project in the tab
   holds; the others are greyed out. The first time, every block it holds is
   ticked, **Boot** included -- a warning under the boxes says so, and the
@@ -94,20 +98,23 @@ a 2 MB image, 0xFF wherever a block was not ticked, and the internal flash
 when **MPC** is ticked. It writes nothing. With every readable block ticked
 it takes much longer than a calibration read.
 
-The boot area cannot be read over the diagnostic port, so the ECU is never
-asked for it. With **Boot** ticked, the read fills it from the optional
-**EDC16 boot-sector database** add-on when that has a match for the ECU's
-software (a message says whether the match was exact or approximate);
-otherwise the boot area is left as 0xFF and the message says so. The match
-comes from the program, so tick **Program** with **Boot**. See the
+The boot area is refused at its own address on every EDC16, but an EDC16U34
+shows the same flash again at another address, and the read takes the 256 KB
+from there (the message says **Boot** was read). On any other ECU, with **Boot**
+ticked, the read fills it from the optional **EDC16 boot-sector database**
+add-on when that has a match for the ECU's software (a message says whether the
+match was exact or approximate); otherwise **Boot** is listed as not read. The
+match comes from the program, so tick **Program** with **Boot**. See the
 [EDC16 module](../modules/edc16/index.md) for the add-on.
 
-Only the parts of each block that exist on the ECU are asked for: the boot
-area is never requested, and the internal flash is read from 0x404000 up to
-its end at 0x47FFFF (the image keeps 0xFF before and after it, as every
-`.mpc` does). If the ECU still refuses part of a block, that part is left as
-0xFF and the message counts the refused ranges (the log names them). If the ECU stops answering,
-the read stops with an error instead of handing back a partial image.
+Only what the ECU has is asked for. The internal flash is read from 0x404000 up
+to its end at 0x47FFFF, and its first 16 KB, which the ECU will not upload, by
+address where the ECU gives it out (the image keeps 0xFF after the end, as
+every `.mpc` does); an ECU with no internal flash simply has none in the
+result. If the ECU refuses part of a block it does give out, that part is left
+as 0xFF and the message counts the refused ranges (the log names them). If the
+ECU stops answering, the read stops with an error instead of handing back a
+partial image.
 
 ## Write full
 
@@ -119,6 +126,14 @@ the read stops with an error instead of handing back a partial image.
 **Write full...** erases and rewrites the ticked blocks, in the order boot,
 program, MPC, calibration. Only blocks the set in the tab holds can be ticked, so a blank region is
 never written over a good one.
+
+**Boot is always written with the program and calibration.** The ECU only
+accepts the boot erase over its whole block (0x10000–0x3FFFF), and that erase
+also wipes the program and both calibration halves, while the boot's own
+check still passes: an ECU left that way answers programming sessions but no
+longer starts its software. So ticking **Boot** ticks and locks **Program** and
+**Calibration**, and **Boot** is not offered when the file holds no program or
+calibration. This applies to every EDC16.
 
 Each ticked block is first checked by the ECU and skipped if it already
 matches, unless **Force full write** is ticked. The confirmation, **Write

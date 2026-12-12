@@ -98,6 +98,22 @@ BT_WRITE_EEPROM_RESP = 0xF9
 #: an EEPROM write is finished).
 CMD_RESET = 0x82
 
+#: VDO custom command 0x86 -- read bytes from the cluster's own (main-CPU)
+#: memory at a 24-bit address: its internal ROM and its RAM share this one
+#: address space (kw1281test ``CustomReadMemory``).
+CMD_READ_MEMORY = 0x86
+#: VDO custom command 0xA6 -- read bytes from the NEC display controller's
+#: own 16-bit memory space: its mask ROM for most of the window and, near the
+#: top of it, its RAM (kw1281test ``CustomReadNecRom`` -- the name is
+#: kw1281test's; the command itself reads whatever the NEC has mapped there,
+#: ROM or RAM).
+CMD_READ_NEC_MEMORY = 0xA6
+#: VDO custom command 0xA7 -- write bytes into the NEC's 16-bit memory space,
+#: 1-13 bytes at a time (the main CPU's own forwarder caps the custom block
+#: body). Used only by :mod:`ovtsuite.flash.vdo_nec_upper` to place its small
+#: stub; a plain read never needs it (kw1281test ``CustomWriteNecRam``).
+CMD_WRITE_NEC_MEMORY = 0xA7
+
 MAX_ACCESS_LEVEL = 7
 #: ROM families known to need access level 7: a login that does not reach it
 #: stops the session here. Any other cluster is tried regardless.
@@ -109,7 +125,10 @@ C5_FAMILY_PREFIXES = ("4B0920", "4Z7920", "8D0920", "8Z0920")
 C5_START = 0xD1
 C5_ACK, C5_HELLO, C5_LOGIN, C5_READ, C5_WRITE = 0x06, 0x49, 0x53, 0x72, 0x77
 C5_CHUNK = 8
-KEEPALIVE_S = 1.5              # idle ACK period while the user is asked something
+#: Idle ACK period while the user is asked something. A Mk4 VDO cluster (on the bench)
+#: ends its session after between 1.0 and 1.2 s without a block -- a period of
+#: 1.5 s never kept one alive -- so the period stays well under a second.
+KEEPALIVE_S = 0.5
 C5_BAUD_SETTLE_S = 2.0         # the cluster's quiet time after the baud switch
 _C5_KW_PASSWORDS = ("loginas9", "n7KB2Qat")
 _C5_LOGIN_PASSWORDS = ("19xDR8xS", "vdokombi", "w10kombi", "w10serie")
@@ -204,8 +223,9 @@ class ClusterTypeMismatch(ClusterError):
 
 class ClusterKeyMismatch(ClusterError):
     """A C5-family file's own key (the four leak words,
-    :mod:`ovtsuite.platforms.vdo_crypto`) does not match the connected
-    cluster's, and ``fix_key_mismatch`` was not given to ``write_cluster``."""
+    :mod:`ovtsuite.platforms.vdo_crypto`) or firmware bytes do not match the
+    connected cluster's, and ``fix_key_mismatch`` was not given to
+    ``write_cluster``."""
 
 
 class ClusterNoAnswer(ClusterError):
@@ -697,11 +717,11 @@ class VdoCluster:
             self.read_ident()
         ok = self.unlock()
         if not ok:
-            self.log("Unknown cluster software version: EEPROM access will "
+            self.log("Unknown cluster software version: access will "
                      "likely fail.")
         if self.access_level() == MAX_ACCESS_LEVEL:
             self.info.unlocked = True
-            self.log("Cluster unlocked for EEPROM access (seed/key not needed)")
+            self.log("Cluster unlocked (seed/key not needed)")
             return
         try:
             self.seed_key()
@@ -711,16 +731,16 @@ class VdoCluster:
             granted, why = False, str(ex)
         if granted:
             self.info.unlocked = True
-            self.log("Cluster unlocked for EEPROM access")
+            self.log("Cluster unlocked")
             return
         version = self.info.software_version
         if version.startswith(_SEED_KEY_REQUIRED):
             raise ClusterError("the cluster refused the seed/key login "
                                "(software %s)" % version)
         # kw1281test goes on regardless: not every cluster reports an access
-        # level or hands out a seed, and the EEPROM commands are what decide.
-        # A locked cluster refuses them, and that is reported as it is.
-        self.log("Warning: %s; trying the EEPROM anyway" % why)
+        # level or hands out a seed, and the read or write commands are what
+        # decide. A locked cluster refuses them, and that is reported as it is.
+        self.log("Warning: %s; trying anyway" % why)
 
     # -- Audi C5 path ------------------------------------------------------------
     # KW1281 custom-block login at 10400 baud (the cluster NAKs the Mk4 custom
@@ -899,6 +919,134 @@ class VdoCluster:
             self.log("WriteEeprom @0x%03X: reply does not echo the request" % addr)
             return False
         return True
+
+    # -- memory / NEC ROM (Advanced; read-only research tools) -------------
+    #: bytes per Read Memory block (kw1281test's own limit for custom 0x86)
+    MEM_CHUNK = 15
+    #: bytes per Read NEC Memory block (kw1281test's own limit for custom 0xA6)
+    NEC_CHUNK = 16
+
+    def _no_custom_memory(self) -> None:
+        if self.c5:
+            raise ClusterError(
+                "Memory and NEC ROM reading is not available for an %s"
+                % _pvdo.AUDI_CLUSTER_NAME)
+
+    def read_memory(self, address: int, count: int) -> bytes:
+        """Custom "Read Memory" block (0x86): up to :data:`MEM_CHUNK` bytes
+        of the cluster's own (main-CPU) memory at a 24-bit address -- its
+        internal ROM and its RAM share this one address space (kw1281test
+        ``CustomReadMemory``)."""
+        self._no_custom_memory()
+        data = self._data_blocks(self.custom(
+            [CMD_READ_MEMORY, count & 0xFF, address & 0xFF,
+             (address >> 8) & 0xFF, (address >> 16) & 0xFF]))
+        if len(data) != 1:
+            raise ClusterError("Read Memory @0x%06X: %d blocks instead of "
+                               "1 (a locked cluster refuses this)"
+                               % (address, len(data)))
+        return bytes(data[0][3:])
+
+    def read_nec_memory(self, address: int, count: int) -> bytes:
+        """Custom "Read NEC Memory" block (0xA6): up to :data:`NEC_CHUNK`
+        bytes of the display controller's own 16-bit address space -- its
+        mask ROM for most of the window and, near the top of it, its RAM."""
+        self._no_custom_memory()
+        data = self._data_blocks(self.custom(
+            [CMD_READ_NEC_MEMORY, count & 0xFF, address & 0xFF,
+             (address >> 8) & 0xFF]))
+        if len(data) != 1:
+            raise ClusterError("Read NEC Memory @0x%04X: %d blocks instead "
+                               "of 1" % (address, len(data)))
+        return bytes(data[0][3:])
+
+    def write_nec_memory(self, address: int, values) -> None:
+        """Custom "Write NEC Memory" block (0xA7): 1-13 bytes. Used only by
+        :mod:`ovtsuite.flash.vdo_nec_upper` to place its small stub in the
+        NEC's own RAM; a plain read never calls this. The NEC answers once
+        it has acted on the write, which can be a moment later, so a NAK
+        here usually means the previous one is still pending, not a
+        refusal -- retried a few times (kw1281test ``CustomWriteNecRam``)."""
+        self._no_custom_memory()
+        values = bytes(values)
+        if not 1 <= len(values) <= 13:
+            raise ValueError("NEC memory write must be 1..13 bytes")
+        body = [CMD_WRITE_NEC_MEMORY, len(values), address & 0xFF,
+               (address >> 8) & 0xFF] + list(values)
+        for _attempt in range(3):
+            self._check_stop()
+            blocks = self.custom(body)
+            if not any(b[2] == BT_NAK for b in blocks):
+                return
+            time.sleep(0.5)
+        raise ClusterError("Write NEC Memory @0x%04X was refused" % address)
+
+    def _read_memory_block(self, address: int, n: int) -> bytes:
+        """One Read Memory block, again from a fresh session when the
+        exchange breaks (mirrors :meth:`_read_block` for the EEPROM)."""
+        for attempt in range(self.READ_RETRIES + 1):
+            try:
+                return self.read_memory(address, n)
+            except LinkStopped:
+                raise
+            except (KLineError, KLineTimeout) as ex:
+                if attempt >= self.READ_RETRIES:
+                    raise
+                self._check_stop()
+                self.log("Memory @0x%06X: the line broke (%s); opening a "
+                         "new session and reading it again (%d of %d)"
+                         % (address, ex, attempt + 1, self.READ_RETRIES))
+                self._reopen()
+        raise ClusterError("Memory @0x%06X: out of retries" % address)
+
+    def _read_nec_memory_block(self, address: int, n: int) -> bytes:
+        """One Read NEC Memory block, again from a fresh session when the
+        exchange breaks (mirrors :meth:`_read_block` for the EEPROM)."""
+        for attempt in range(self.READ_RETRIES + 1):
+            try:
+                return self.read_nec_memory(address, n)
+            except LinkStopped:
+                raise
+            except (KLineError, KLineTimeout) as ex:
+                if attempt >= self.READ_RETRIES:
+                    raise
+                self._check_stop()
+                self.log("NEC memory @0x%04X: the line broke (%s); opening "
+                         "a new session and reading it again (%d of %d)"
+                         % (address, ex, attempt + 1, self.READ_RETRIES))
+                self._reopen()
+        raise ClusterError("NEC memory @0x%04X: out of retries" % address)
+
+    def dump_memory(self, start: int, length: int,
+                    on_percent: Optional[Callable[[int], None]] = None) -> bytes:
+        """Read ``length`` bytes of the cluster's own (main-CPU) memory from
+        ``start`` (kw1281test's cluster ``DumpMem``, custom 0x86)."""
+        self.log("Reading the cluster's memory, 0x%06X-0x%06X (%d bytes)..."
+                 % (start, start + length - 1, length))
+        out = bytearray()
+        for addr in range(start, start + length, self.MEM_CHUNK):
+            self._check_stop()
+            n = min(self.MEM_CHUNK, start + length - addr)
+            out += self._read_memory_block(addr, n)
+            if on_percent:
+                on_percent((addr + n - start) * 100 // length)
+        return bytes(out)
+
+    def dump_nec_memory(self, start: int, length: int,
+                        on_percent: Optional[Callable[[int], None]] = None) -> bytes:
+        """Read ``length`` bytes of the NEC display controller's own 16-bit
+        address space from ``start`` (0x0000-0xFFFF: its mask ROM, and, near
+        the top, its RAM -- kw1281test's ``DumpVdoNecRom``, custom 0xA6)."""
+        self.log("Reading the NEC display controller's ROM/RAM, "
+                 "0x%04X-0x%04X (%d bytes)..." % (start, start + length - 1, length))
+        out = bytearray()
+        for addr in range(start, start + length, self.NEC_CHUNK):
+            self._check_stop()
+            n = min(self.NEC_CHUNK, start + length - addr)
+            out += self._read_nec_memory_block(addr, n)
+            if on_percent:
+                on_percent((addr + n - start) * 100 // length)
+        return bytes(out)
 
     #: how many times a block is read again, each time after re-opening the session, when
     #: the K-line garbles it (a stray byte, a repeated block, a timeout)
@@ -1111,6 +1259,35 @@ def read_cluster(link, log=None, on_percent=None, is_stop=None, fast=False):
         c.end()
 
 
+def read_cluster_memory(link, start: int, length: int, log=None,
+                        on_percent=None, is_stop=None, fast=False):
+    """Connect, unlock, and read ``length`` bytes of the cluster's own
+    (main-CPU) memory from ``start`` (:meth:`VdoCluster.dump_memory`).
+    Returns ``(data, meta)`` like :func:`read_cluster`."""
+    c = VdoCluster(link, log, is_stop, fast=fast)
+    try:
+        c.open_for_eeprom()
+        data = c.dump_memory(start, length, on_percent=on_percent)
+        return data, c.info.meta()
+    finally:
+        c.end()
+
+
+def read_cluster_nec_memory(link, start: int = 0, length: int = 0x10000,
+                            log=None, on_percent=None, is_stop=None,
+                            fast=False):
+    """Connect, unlock, and read ``length`` bytes of the NEC display
+    controller's own memory from ``start`` (default: its whole low 64 KB
+    bank -- :meth:`VdoCluster.dump_nec_memory`). Returns ``(data, meta)``."""
+    c = VdoCluster(link, log, is_stop, fast=fast)
+    try:
+        c.open_for_eeprom()
+        data = c.dump_nec_memory(start, length, on_percent=on_percent)
+        return data, c.info.meta()
+    finally:
+        c.end()
+
+
 @dataclass
 class WriteReport:
     software_version: str
@@ -1127,6 +1304,9 @@ class WriteReport:
     #: each run, and ``bytes_written`` their total length
     changes_only: bool = False
     bytes_written: int = 0
+    #: an Audi C5 cluster's own firmware table was left unwritten (a file
+    #: from another cluster, converted for it)
+    kept_firmware: bool = False
 
     def describe(self) -> str:
         if self.cancelled:
@@ -1134,8 +1314,7 @@ class WriteReport:
                     "different types. Nothing was written.")
         s = self._written()
         if self.reset:
-            s += ("\n\nThe cluster was sent a reset and restarts on the new "
-                  "EEPROM.")
+            s += "\n\nThe cluster was sent a reset to start on the new EEPROM."
         elif self.reset is False:
             s += ("\n\nThe reset request could not be sent: switch the "
                   "cluster's ignition off and on to make it use the new "
@@ -1143,27 +1322,30 @@ class WriteReport:
         return s
 
     def _written(self) -> str:
+        """One short sentence: what was written, and whether it was read
+        back. Never the block addresses (the log has them)."""
         if self.changes_only and not self.blocks_written:
             return "Nothing has changed: nothing was written."
         if not self.blocks_written:
             return "The cluster already holds this EEPROM: nothing was written."
         then = (" and verified it by reading back" if self.verified
-                else "; the cluster confirmed each block as it was written, "
-                     "but it was not read back")
+                else " (not read back to verify)")
         if self.changes_only:
-            s = ("Wrote the changes only: %d byte(s) in %d place(s) (%s)%s. "
-                 "The rest of the cluster's EEPROM was left as it was."
-                 % (self.bytes_written, len(self.blocks_written),
-                    ", ".join("0x%03X" % a for a in self.blocks_written), then))
-        elif len(self.blocks_written) == self.size // BLOCK:
-            s = ("Wrote the whole EEPROM (%d blocks of 16 bytes)%s."
-                 % (len(self.blocks_written), then))
+            s = "Wrote the changes only, %d byte(s)%s." % (
+                self.bytes_written, then)
+        elif self.kept_firmware:
+            s = ("Wrote the whole EEPROM except the cluster's own firmware "
+                 "table, which it keeps%s." % then)
+        elif self.bytes_written and self.bytes_written < self.size:
+            s = "Wrote %d of the EEPROM's %d bytes%s." % (
+                self.bytes_written, self.size, then)
         else:
-            s = ("Wrote %d block(s) of 16 bytes (%s)%s."
-                 % (len(self.blocks_written),
-                    ", ".join("0x%03X" % a for a in self.blocks_written), then))
+            s = "Wrote the whole EEPROM%s." % then
         if self.changed_params:
-            s += "\n\nChanged: " + ", ".join(self.changed_params)
+            names = self.changed_params
+            more = len(names) - 8
+            s += "\n\nChanged: " + ", ".join(names[:8]) + (
+                " and %d more" % more if more > 0 else "")
         return s
 
 
@@ -1252,6 +1434,8 @@ def change_runs(base: bytes, image: bytes) -> List[Tuple[int, int]]:
     for group in _checksum_groups(layout):
         if want & group:
             want |= group
+    if layout == "C5":
+        want |= {i ^ 1 for i in want}      # whole words: see _c5_words
     runs: List[Tuple[int, int]] = []
     for i in sorted(a for a in want if a < size):
         if runs and sum(runs[-1]) == i and runs[-1][1] < BLOCK:
@@ -1347,34 +1531,109 @@ def _confirm_type_mismatch(c: "VdoCluster", file_t: str, cl_t: str, log,
     return True
 
 
-def _c5_checked(c: "VdoCluster", image: bytes, log,
-                fix_key_mismatch: bool) -> bytes:
-    """``image``, or a corrected copy, after checking its key (the leak
-    words) against the connected C5 cluster's own. Unchanged if either key
-    is unreadable (not a genuine C5 image on one side or the other -- an
-    edited file, say) or they already agree."""
+def _c5_words(runs) -> List[Tuple[int, int]]:
+    """``runs`` widened to whole 16-bit words: an Audi C5 cluster refuses a
+    1-byte EEPROM read or write (it answers ``15 12``), and its EEPROM is
+    enciphered a word at a time, so nothing shorter than a word, or starting
+    on its second byte, is ever sent to one."""
+    out: List[Tuple[int, int]] = []
+    for a, n in runs:
+        lo, hi = a & ~1, (a + n + 1) & ~1
+        if out and out[-1][0] + out[-1][1] > lo:     # overlapping only
+            p = out[-1][0]
+            out[-1] = (p, max(out[-1][0] + out[-1][1], hi) - p)
+        else:
+            out.append((lo, hi - lo))
+    return out
+
+
+def _without(runs, skip) -> List[Tuple[int, int]]:
+    """``runs`` with the ``(address, length)`` ranges of ``skip`` taken out."""
+    out = list(runs)
+    for sa, sn in skip:
+        nxt = []
+        for a, n in out:
+            if a + n <= sa or sa + sn <= a:
+                nxt.append((a, n))
+                continue
+            if a < sa:
+                nxt.append((a, sa - a))
+            if a + n > sa + sn:
+                nxt.append((sa + sn, a + n - sa - sn))
+        out = nxt
+    return out
+
+
+def _c5_checked(c: "VdoCluster", image: bytes, log, fix_key_mismatch: bool
+                ) -> Tuple[bytes, List[Tuple[int, int]]]:
+    """``(image, skip)``: ``image`` or a converted copy, after checking it
+    against the connected C5 cluster, and the ranges the write must leave
+    alone. Checked: its key (the leak words) and its firmware generation
+    (the byte at 0x022 of :data:`ovtsuite.platforms.vdo_crypto.FIRMWARE_RANGES`,
+    read from the cluster with the other byte of its word). Unchanged, with
+    nothing skipped, if the file's key is unreadable (not a genuine C5 image
+    -- an edited file, say) or both already agree. A mismatch is refused
+    unless ``fix_key_mismatch``, which converts the file for this cluster
+    (:func:`ovtsuite.platforms.vdo_crypto.match_to_cluster`): the cluster's
+    own 0x022 goes into its word, and the firmware table, whole words, is
+    not written at all, so the cluster keeps its own."""
     file_k = _c5crypt.leak_key(image)
     if file_k is None:
-        return image
+        return image, []
     cluster_k = _c5_cluster_key(c)
-    if cluster_k is None or cluster_k == file_k:
-        return image
+    if cluster_k is None:
+        return image, []
+    own = {}                    # the partial-word firmware bytes, read
+    skip = []                   # the whole-word ones, never written
+    for a, n in _c5crypt.FIRMWARE_RANGES:
+        if a % 2 == 0 and n % 2 == 0:
+            skip.append((a, n))
+            continue
+        lo, hi = a & ~1, (a + n + 1) & ~1
+        back = c.read_eeprom(lo, hi - lo)
+        if back is None or len(back) != hi - lo:
+            own = None
+            break
+        own[a] = bytes(back[a - lo:a - lo + n])
+    key_differs = cluster_k != file_k
+    if own is None and not key_differs:
+        if log:
+            log("The cluster's firmware byte could not be read to compare "
+                "it with the file's; the key matches, so writing the file "
+                "as it is")
+        return image, []
+    fw_differs = own is not None and any(
+        image[a:a + len(b)] != b for a, b in own.items())
+    if not key_differs and not fw_differs:
+        return image, []
     if not fix_key_mismatch:
+        if key_differs:
+            why = ("this file's own key (%04X) does not match the connected "
+                   "cluster's (%04X). Writing it as it is risks locking the "
+                   "cluster out of further writes over cable (the four key "
+                   "words would no longer be the one constant this cluster "
+                   "expects there -- see ovtsuite.platforms.vdo_crypto)"
+                   % (file_k, cluster_k))
+        else:
+            why = ("this file comes from a cluster with other firmware (the "
+                   "byte at 0x022 differs): written as it is, its firmware "
+                   "table would cost this cluster its driver display and "
+                   "most warning lights")
         raise ClusterKeyMismatch(
-            "this file's own key (%04X) does not match the connected "
-            "cluster's (%04X). Writing it as it is risks locking the "
-            "cluster out of further writes over cable (the four key words "
-            "would no longer be the one constant this cluster expects there "
-            "-- see ovtsuite.platforms.vdo_crypto). Nothing was written; "
-            "Advanced has an option to correct those four words for this "
-            "cluster before writing." % (file_k, cluster_k))
+            why + ". Nothing was written; Advanced has an option to convert "
+            "the file for this cluster before writing.")
+    if own is None:
+        raise ClusterError(
+            "this file is from another cluster, and the connected cluster's "
+            "own firmware byte at 0x022 could not be read to keep it. "
+            "Nothing was written.")
     if log:
-        log("Key mismatch (file %04X, cluster %04X): correcting the four "
-            "key words for this cluster before writing" % (file_k, cluster_k))
-    out = bytearray(image)
-    for i, v in _c5crypt.leak_plain_values(cluster_k).items():
-        out[2 * i:2 * i + 2] = v.to_bytes(2, "big")
-    return bytes(out)
+        log("File from another cluster (key %04X, cluster %04X%s): "
+            "converting it for this cluster -- key words and erased bytes "
+            "set for its key, its own firmware table left as it is" % (
+                file_k, cluster_k,
+                ", other firmware" if fw_differs else ""))
+    return _c5crypt.match_to_cluster(image, cluster_k, own), skip
 
 
 def _c5_cluster_key(c: "VdoCluster") -> Optional[int]:
@@ -1478,11 +1737,15 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
     (:mod:`ovtsuite.platforms.vdo_crypto`); four of its words leak that key
     over OBD, read here before writing and checked against the SAME four
     words in ``image``. A mismatch (writing a file derived from a different
-    cluster) refuses the write, raising :class:`ClusterKeyMismatch`, unless
-    ``fix_key_mismatch`` is set -- which corrects just those four words for
-    THIS cluster's key before writing (never anything else in ``image``). A
-    file with no leak-word pattern at all (not a C5 image, or already edited)
-    is written as given, unchecked.
+    cluster) refuses the write, raising :class:`ClusterKeyMismatch`, and so
+    does a file whose firmware bytes are not the cluster's own (another
+    firmware generation's, even under the same key), unless
+    ``fix_key_mismatch`` is set -- which converts it for THIS cluster before
+    writing: the four key words and the erased bytes for its key, and its
+    own firmware bytes kept
+    (:func:`ovtsuite.platforms.vdo_crypto.match_to_cluster`); the car's
+    configuration stays the file's. A file with no leak-word pattern at all
+    (not a C5 image, or already edited) is written as given, unchecked.
 
     ``override_detect`` (Options > Flasher > Override binary detection): the
     file need not be a recognised cluster EEPROM, a cluster-type mismatch is
@@ -1528,10 +1791,14 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
                 return WriteReport(c.info.software_version, [], False,
                                    cancelled=True, size=size)
         leak_bytes = {2 * i + o for i in _c5crypt.LEAK_WORDS for o in (0, 1)}
+        leak_bytes |= set(_c5crypt.ERASED_BYTES + _c5crypt.MOSTLY_ERASED_BYTES)
+        leak_bytes |= {a + o for a, n in _c5crypt.FIRMWARE_RANGES
+                       for o in range(n)}
         skip_key = override_detect and not fix_key_mismatch
+        skip: List[Tuple[int, int]] = []
         if c.c5 and layout == "C5" and not skip_key and (runs is None or any(
                 leak_bytes & set(range(a, a + n)) for a, n in runs)):
-            image = _c5_checked(c, image, log, fix_key_mismatch)
+            image, skip = _c5_checked(c, image, log, fix_key_mismatch)
         if keep_odometer and c.c5 and layout == "C5":
             a = _c5crypt.ODOMETER_ADDR
             own = c.read_eeprom(a, 16)
@@ -1546,6 +1813,8 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
         version = c.info.software_version
         todo = (runs if runs is not None
                 else [(a, BLOCK) for a in range(0, size, BLOCK)])
+        if c.c5:
+            todo = _without(_c5_words(todo), skip)
         if log and len(image) > size:
             log("This cluster's EEPROM is %d bytes: only that much of the "
                 "%d-byte file is written" % (size, len(image)))
@@ -1582,6 +1851,7 @@ def write_cluster(link, image: bytes, log=None, on_percent=None,
         return WriteReport(version, [a for a, _n in todo], bool(verify),
                            reset=c.reset(), size=size,
                            changes_only=runs is not None,
-                           bytes_written=sum(n for _a, n in todo))
+                           bytes_written=sum(n for _a, n in todo),
+                           kept_firmware=bool(skip))
     finally:
         c.end()

@@ -583,7 +583,7 @@ class _Editor:
                 d = round(d / st) * st
             if d == 0:
                 continue
-            out.append((i, j, r, c, old + d, (old + d) * f))
+            out.append((i, j, r, c, old + d, m.z_shown(old + d, c)))
         return out
 
     def drag_preview(self, delta: float):
@@ -609,7 +609,8 @@ class _Editor:
         if not cells:
             self.panel.view.update()
             return 0
-        unit = (self.m.entity.units or "").strip()
+        from . import units as _units
+        unit = _units.label((self.m.entity.units or "").strip())
         n = K._write(self.ws, cells, "Dragged %+g %s" % (delta, unit))
         self.panel.reload()
         self.panel.say("%s: %d cell(s) moved, Ctrl+Z undoes it."
@@ -867,7 +868,8 @@ class SurfacePanel(QtWidgets.QFrame):
         zrange = self._zrange(vals, cmp_vals)
         dec = getattr(m, "_dec", 3)
         for vw in self.views:
-            vw.zunits = (e.units or "").strip()
+            from . import units as _units
+            vw.zunits = _units.label((e.units or "").strip())
             vw.dec = dec
         self.view.set_values(vals, zrange)
         self.cmp_view.set_values(cmp_vals or [], zrange)
@@ -886,7 +888,7 @@ class SurfacePanel(QtWidgets.QFrame):
                 if v is None or m._off(v):
                     out.append(None)
                 else:
-                    out.append(v * (m._zf(c) or 1.0))
+                    out.append(m.z_shown(v, c))
             rows.append(out)
         nums = [v for row in rows for v in row if v is not None]
         top = max(nums) if nums else 0.0

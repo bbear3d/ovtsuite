@@ -92,6 +92,48 @@ def _dead_link(ex) -> bool:
     return isinstance(ex, KLineTimeout) or "disconnected" in str(ex).lower()
 
 
+def _read_mpc_head(fl, b, img, on_stage):
+    """The internal flash's first 16 KB (0x400000-0x403FFF) is refused by
+    requestUpload but readMemoryByAddress (0x23) gives it out on an ECU that
+    maps the internal flash there (EDC16U31). Trusted only after 0x23 returns,
+    at the start of the part just uploaded, the very bytes the upload gave: an
+    ECU whose 0x23 mirrors another memory there (the EDC16U34 shows the external
+    flash) fails that and the head stays 0xFF."""
+    if b.read[0] != B.MPC_ADDR:
+        return
+    start, size = B.MPC_VMA, B.MPC_ADDR - B.MPC_VMA
+    try:
+        off = B.MPC_ADDR - b.base
+        probe = fl._read_memory_by_address(B.MPC_ADDR, 0x40)
+        if bytes(probe) != bytes(img[off:off + 0x40]):
+            on_stage("The head of the internal flash (0x%06X-0x%06X) is not read: "
+                     "readMemoryByAddress does not agree with the upload there."
+                     % (start, B.MPC_ADDR - 1))
+            return
+        head = bytearray()
+        while len(head) < size:
+            n = min(_RMA_CHUNK, size - len(head))
+            data = fl._read_memory_by_address(start + len(head), n)
+            if len(data) != n:
+                raise KLineError("short readMemoryByAddress at 0x%06X"
+                                 % (start + len(head)))
+            head.extend(data)
+    except StopRequested:
+        raise
+    except KLineError as ex:
+        if _dead_link(ex):
+            raise
+        on_stage("The head of the internal flash was not read (%s)." % ex)
+        return
+    img[start - b.base:start - b.base + size] = head
+    on_stage("The head of the internal flash (0x%06X-0x%06X) is read with "
+             "readMemoryByAddress." % (start, B.MPC_ADDR - 1))
+
+
+#: readMemoryByAddress bytes per request
+_RMA_CHUNK = 0xF0
+
+
 def _read_bisect(fl, addr, sz, on_stage, is_stop, counters):
     """Read [addr, addr+sz), splitting a refused or damaged upload in halves
     (aligned to _MIN_READ_CHUNK). Only a refusal is padded, and only at the
@@ -176,37 +218,152 @@ def _virtual_boot(ext, on_stage):
     return {"quality": quality, "source": src, "did": did, "part": part}
 
 
+#: where an ECU that mirrors its external flash into readMemoryByAddress (the
+#: EDC16U34) shows it: address + this reads external address
+_ALIAS_BASE = 0x200000
+#: the boot area, which no ECU uploads (0x35) at its own address
+_BOOT_RANGE = (0x000000, 0x040000)
+
+
+def _soft(ex) -> bool:
+    """A failure of one probe or read (a refusal, an unknown service) as
+    opposed to a link that is gone."""
+    return isinstance(ex, KLineError) and not _dead_link(ex)
+
+
+def _mpc_present(fl) -> bool:
+    """Whether the ECU hands out its internal flash: a small upload at its
+    start is granted (and closed again). An ECU without one (EDC16U34)
+    refuses it."""
+    try:
+        fl._request_upload(B.MPC_ADDR, 0x100)
+    except KLineError as ex:
+        if _soft(ex):
+            return False
+        raise
+    try:
+        fl._request_transfer_exit()
+    except Exception:
+        pass
+    return True
+
+
+def _boot_alias_ok(fl) -> bool:
+    """Whether readMemoryByAddress shows the external flash again at
+    ``_ALIAS_BASE`` (an EDC16U34 does, a U31 refuses it): the start of the
+    program read at its own address and through the alias must be the same,
+    non-blank bytes. Only then is the boot area, refused at its own address,
+    read there."""
+    try:
+        a = fl._read_memory_by_address(B.PROGRAM_START, 0x40)
+        b = fl._read_memory_by_address(_ALIAS_BASE + B.PROGRAM_START, 0x40)
+    except KLineError as ex:
+        if _soft(ex):
+            return False
+        raise
+    return bytes(a) == bytes(b) and bytes(a).count(0xFF) != len(a)
+
+
+def _read_boot_alias(fl, img, on_stage, is_stop, on_bytes) -> bool:
+    """Read the boot area through the alias into ``img`` (the 2 MB external
+    image). False, and ``img`` untouched, when the ECU stops serving it
+    partway; a dead link raises."""
+    start, end = _BOOT_RANGE
+    got = bytearray()
+    try:
+        while start + len(got) < end:
+            if is_stop and is_stop():
+                raise StopRequested("read stopped")
+            if len(got) % 0x10000 == 0:
+                on_stage("Reading the boot block, part %d of %d (0x%06X-0x%06X)..."
+                         % (len(got) // 0x10000 + 1, (end - start) // 0x10000,
+                            start + len(got), start + len(got) + 0xFFFF))
+            n = min(_RMA_CHUNK, end - start - len(got))
+            data = fl._read_memory_by_address(_ALIAS_BASE + start + len(got), n)
+            if len(data) != n:
+                raise KLineError("short readMemoryByAddress at 0x%06X"
+                                 % (start + len(got)))
+            got.extend(data)
+            on_bytes(n)
+    except KLineError as ex:
+        if not _soft(ex):
+            raise
+        on_stage("The boot block could not be read this way (%s)." % ex)
+        return False
+    img[start:end] = got
+    return True
+
+
 def read_blocks(fl, blocks=("program", "cal", "mpc"), *, upload_chunk=0x10000,
                 speed="Medium", allow_fast=True, on_stage=None, on_percent=None,
                 is_stop=None):
     """Read ``blocks`` (keys or edc16_blocks.Block) in one read session.
 
+    Every ECU gives out different blocks, so a block is first probed and only
+    read where the ECU has it, with no error for one it does not: the MPC when
+    a small upload at its start is granted (an EDC16U34 has no internal flash),
+    the boot area through readMemoryByAddress when that shows the external
+    flash at an alias (the U34; no other ECU gives boot out), else, for boot,
+    from the boot database.
+
     Returns a dict: ``external`` -- the 2 MB external image (0xFF outside the
     blocks read), present when an external block was asked for; ``internal`` --
-    the 0x81000 MPC image, when MPC was; ``boot_virtual`` -- how the boot was
-    filled, when Boot was ticked and the boot DB matched; ``padded`` -- the
-    (addr, size, why) ranges the ECU refused."""
+    the 0x81000 MPC image, when the ECU has one; ``read`` -- the block keys
+    that were read; ``unreadable`` -- the ones asked for that this ECU does not
+    give out; ``boot_virtual`` -- how the boot was filled, when it came from
+    the boot DB; ``padded`` -- the (addr, size, why) ranges the ECU refused
+    inside a block it does give out; ``moved`` -- the bytes uploaded (less
+    than the images' size when only some blocks were read)."""
     on_stage = on_stage or (lambda _m: None)
     chosen = _resolve(blocks)
     if not chosen:
         raise ValueError("no EDC16 block selected to read")
-    reads = [b for b in chosen if b.readable]
     chunk = upload_chunk or 0x10000
     images = {}
     for b in chosen:
         if b.chip not in images:
             size = B.MPC_IMAGE_SIZE if b.chip == B.INTERNAL else B.FULL_SIZE
             images[b.chip] = bytearray(b"\xFF" * size)
-    for b in chosen:
-        if not b.readable:
-            on_stage("%s is not readable over OBD, so it is not asked for." % b.label)
 
-    total = sum(b.read[1] - b.read[0] for b in reads)
-    done_bytes = 0
+    want_boot = any(b.key == "boot" for b in chosen)
+    mpc_block = next((b for b in chosen if b.key == "mpc"), None)
+    want_mpc = mpc_block is not None
+    uploads = [b for b in chosen if b.readable and b.key != "mpc"]
     padded = []
-    if reads:
+    unreadable = []          # keys of blocks this ECU does not give out
+    done = []                # keys of blocks read
+    boot_read = False
+    reads = list(uploads)
+    if want_boot or want_mpc or uploads:
         on_stage("Connecting (%s)..." % fl.bus_name())
         fl.open_read_session(speed, allow_fast, is_stop)
+        if want_mpc:
+            if _mpc_present(fl):
+                reads.append(mpc_block)
+            else:
+                unreadable.append("mpc")
+                on_stage("This ECU has no internal flash (MPC) to read.")
+        boot_alias = want_boot and _boot_alias_ok(fl)
+        order = {blk.key: i for i, blk in enumerate(B.ALL)}
+        reads.sort(key=lambda blk: order.get(blk.key, len(order)))
+        total = sum(b.read[1] - b.read[0] for b in reads) \
+            + ((_BOOT_RANGE[1] - _BOOT_RANGE[0]) if boot_alias else 0)
+        done_bytes = [0]
+
+        def _progress(n):
+            done_bytes[0] += n
+            if on_percent and total:
+                on_percent(min(100, done_bytes[0] * 100 // total))
+
+        if boot_alias:
+            boot_read = _read_boot_alias(fl, images[B.EXTERNAL], on_stage,
+                                         is_stop, _progress)
+            if boot_read:
+                done.append("boot")
+                on_stage("The boot block is read (256 KB).")
+            else:
+                total[0] -= _BOOT_RANGE[1] - _BOOT_RANGE[0]
+                done_bytes[0] = 0
         for b in reads:
             start, end = b.read
             img = images[b.chip]
@@ -221,29 +378,47 @@ def read_blocks(fl, blocks=("program", "cal", "mpc"), *, upload_chunk=0x10000,
                          % (_name(b), ci + 1, n, addr, addr + sz - 1))
                 data = _read_bisect(fl, addr, sz, on_stage, is_stop, counters)
                 img[addr - b.base:addr - b.base + sz] = data
-                done_bytes += sz
-                if on_percent and total:
-                    on_percent(min(100, done_bytes * 100 // total))
+                _progress(sz)
             for paddr, psz, why in counters["padded"]:
                 on_stage("%s: 0x%06X-0x%06X padded with 0xFF -- the ECU refused it (%s)"
                          % (_name(b).capitalize(), paddr, paddr + psz - 1, why))
             padded.extend(counters["padded"])
-            on_stage("The %s is read (%d KB)." % (_name(b), (end - start) // 1024))
+            if b.chip == B.INTERNAL and counters["ok"] > 0:
+                _read_mpc_head(fl, b, img, on_stage)
+            if counters["ok"] == 0 and counters["refused"] > 0:
+                # the ECU gave nothing at all: the block is not there to keep
+                unreadable.append(b.key)
+                on_stage("This ECU does not give out its %s." % _name(b))
+            else:
+                done.append(b.key)
+                on_stage("The %s is read (%d KB)." % (_name(b), (end - start) // 1024))
         try:
             fl._try_quiet_stop()
         except Exception:
             pass
 
-    out = {"padded": padded}
+    out = {"padded": padded, "unreadable": unreadable}
+    # what was uploaded: the images are padded out to the whole memory, so
+    # their size says nothing about a calibration-only read
+    out["moved"] = max(0, sum(b.read[1] - b.read[0] for b in reads if b.key in done)
+                       + ((_BOOT_RANGE[1] - _BOOT_RANGE[0]) if boot_read else 0)
+                       - sum(sz for _a, sz, _w in padded))
     if B.EXTERNAL in images:
         out["external"] = bytes(images[B.EXTERNAL])
-    if B.INTERNAL in images:
+    # an internal flash the ECU does not give out is not returned: an all-0xFF
+    # image would be stored as if it were the real one (and written back over
+    # it). A partly read one is kept, its refused ranges in ``padded``.
+    if B.INTERNAL in images and "mpc" not in unreadable:
         out["internal"] = bytes(images[B.INTERNAL])
-    if B.BOOT in chosen:
+    if want_boot and not boot_read:
         ext = images[B.EXTERNAL]
         vb = _virtual_boot(ext, on_stage)
         if vb:
             out["external"] = bytes(ext)
             out["boot_virtual"] = vb
+            done.append("boot")
+        else:
+            unreadable.append("boot")
+    out["read"] = [b.key for b in chosen if b.key in done]
     on_stage("Read complete.")
     return out

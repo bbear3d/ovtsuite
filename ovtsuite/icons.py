@@ -82,7 +82,7 @@ FOR_ACTION = {
     "tools/end-of-injection": "syringe",
     "tools/injector-setup": "injector",
     "tools/dyno-chart": "chart-spline",
-    "tools/feature-switches": "toggle-right",
+    "tools/function-switches": "toggle-right",
     "tools/shift-map-editor": "shift-map",
     "tools/lock-up-tcc-editor": "lock-up",
     "tools/bus-sniffer-j2534": "radio",

@@ -315,3 +315,92 @@ def test_the_memory_probe_survives_any_error_and_is_retried(app):
     w2._probe_memory_once = lambda sess: None
     w2._maybe_probe_memory(object())
     assert w2._mem_probed_once
+
+
+def test_live_view_off_records_without_drawing_and_the_box_decides_after_stop(pane):
+    import datetime as dt
+
+    class W(_Worker):
+        def stop_logging(self):
+            pass
+    pane._worker = W()
+    pane._channels = [_ch(3, 0)]
+    pane._refresh_sel()
+    pane.live_chk.setChecked(False)
+    assert not pane.chart.live                           # idle too: the box decides
+    assert GL._live_view_setting() is False              # remembered
+    pane.live_chk.setChecked(True)
+    assert pane.chart.live                               # ... and back on, idle
+    pane.live_chk.setChecked(False)
+    pane._logging = True
+    pane._rec_gen = 1
+    pane._log_path = ""
+    pane._live_toggled(pane.live_chk.isChecked())        # as Start applies it
+    assert not pane.chart.live
+    t = dt.datetime(2026, 1, 1, 12, 0, 0)
+    pane._on_logged(1, t, ["42"], [42.0])
+    assert len(pane.chart.times) == 1                    # the row is kept for the graph
+    assert pane.sel.item(0, 2).text() == "42"            # the Value column still follows
+    pane.live_chk.setChecked(True)                       # switched on mid-log
+    assert pane.chart.live
+    pane._on_logged(1, t + dt.timedelta(seconds=1), ["43"], [43.0])
+    assert pane.sel.item(0, 2).text() == "43"
+    pane.live_chk.setChecked(False)
+    pane._log_path = "x.csv"
+    pane._stop_logging(finish=False)
+    assert not pane.chart.live and len(pane.chart.times) == 2     # still the box's choice
+    pane.live_chk.setChecked(True)
+    assert pane.chart.live and len(pane.chart.times) == 2         # the rows were kept
+
+
+# ------------------------------------------------------------ the recording clock
+class _T:
+    t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_the_recording_clock_counts_from_start_and_not_the_pause():
+    now = _T()
+    c = GL.RecordClock(now)
+    assert c.text() == "" and c.html() == "" and c.elapsed() == 0.0     # not recording
+    c.start()
+    assert c.text() == "00:00"
+    now.t += 135.9
+    assert c.text() == "02:15"                                          # whole seconds
+    c.pause(True)
+    now.t += 600                                                        # ten minutes paused
+    assert c.text() == "02:15" and c.paused and "paused" in c.html()
+    c.pause(True)                                                       # twice: no change
+    c.pause(False)
+    assert c.text() == "02:15" and not c.paused
+    now.t += 45
+    assert c.text() == "03:00"
+    now.t += 3600 - 180 + 5
+    assert c.text() == "1:00:05"                                        # an hour on
+    c.stop()
+    assert c.text() == "" and c.elapsed() == 0.0
+    c.pause(True)                                                       # not recording: ignored
+    assert not c.paused
+    c.start()
+    assert c.text() == "00:00"                                          # a new recording starts over
+
+
+def test_the_clock_label_follows_start_pause_and_stop(pane):
+    now = _T()
+    pane._rec_clock = GL.RecordClock(now)
+    assert pane.clock_lbl.text() == ""
+    pane._start_clock()
+    assert "00:00" in pane.clock_lbl.text() and pane._clock_timer.isActive()
+    now.t += 75
+    pane._show_clock()
+    assert "01:15" in pane.clock_lbl.text() and "paused" not in pane.clock_lbl.text()
+    pane._pause(True)
+    now.t += 30
+    pane._show_clock()
+    assert "01:15 paused" in pane.clock_lbl.text()
+    pane._pause(False)
+    assert "paused" not in pane.clock_lbl.text()
+    pane._set_logging_ui(False)                                         # what Stop does
+    assert pane.clock_lbl.text() == "" and not pane._clock_timer.isActive()

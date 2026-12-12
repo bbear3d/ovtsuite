@@ -42,6 +42,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Deque, List, Optional
 
+from .. import branding
 from . import libusb_dll
 from . import openport as _op
 from .usbscan import one_at_a_time
@@ -284,9 +285,9 @@ def explain_absence() -> str:
         return "no SM2 on USB (%04X:%04X)" % (VID, PID)
     if not any(_op._openable(d) for d in devs):
         return ("an SM2 is on USB but no WinUSB/libusb driver is bound to it (Windows: "
-                "run the OVT-Suite J2534 USB driver add-on, Start menu > OpenPort USB "
+                "run the %s J2534 USB driver add-on, Start menu > OpenPort USB "
                 "driver, which also binds the SM2); Scanmatik's own driver (smusb) and "
-                "its J2534 DLL keep the cable for themselves")
+                "its J2534 DLL keep the cable for themselves" % branding.APP_NAME)
     return ""
 
 

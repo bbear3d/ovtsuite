@@ -381,8 +381,10 @@ EDC15_EEPROM_DUMP = 0xA6
 EDC15_EEPROM_PAGE0 = 0xA9
 EDC15_EEPROM_PAGE1 = 0xAA
 
-#: Most pairs in one run.  The header carries the count in a single byte.
-EDC15_EEPROM_MAX_RUN = 255
+#: Most pairs in one run.  The header could carry up to 255, but the loader loses bytes
+#: when pairs arrive back to back, and the executor this plan goes to does not pace them
+#: (the laptop's own write does: ``edc15.EEPROM_PAIR_PAUSE``), so one pair per command.
+EDC15_EEPROM_MAX_RUN = 1
 
 EDC15_EEPROM_COMPLETION = "EEPROM written and verified."
 

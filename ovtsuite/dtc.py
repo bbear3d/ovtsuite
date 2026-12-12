@@ -511,7 +511,7 @@ class DtcTable:
             target = enable_class if enable_class is not None \
                 else fp._orig_class
             if target is None or target == DISABLED_CLASS:
-                # disabled by another table (a feature switch, an earlier
+                # disabled by another table (a function switch, an earlier
                 # window): the class the file had as it was opened
                 target = self.opened_class(fp)
             if target is None or target == DISABLED_CLASS:

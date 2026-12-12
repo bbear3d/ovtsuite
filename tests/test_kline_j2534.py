@@ -304,6 +304,57 @@ def test_session_timing_drops_the_init_waits():
     assert ch.config == {"P4_MIN": 0, "P3_MIN": 0, "P1_MAX": 2}
 
 
+def test_read_timing_drops_the_waits_of_either_channel():
+    # a read session on the ISO9141 channel a 5-baud init leaves open drops the
+    # init's waits (75 ms on every upload block otherwise); the fast-init
+    # ISO14230 channel never had the P3 / P4 ones, but a device that ends a
+    # reply on P1_MAX silence (the OpenPort) waited 20 ms after each, so it
+    # gets the shorter P1_MAX only
+    slow, fast = _SplitChannel([]), _SplitChannel([])
+    k = _link_on(slow)
+    k._ch_proto = J.ISO9141
+    k.set_read_timing()
+    assert slow.config == {"P4_MIN": 0, "P3_MIN": 0, "P1_MAX": 2}
+    k = _link_on(fast)
+    k._ch_proto = J.ISO14230
+    k.set_read_timing()
+    assert fast.config == {"P1_MAX": 5}
+
+
+def _slow_init_config(product):
+    """The config names a slow-init channel is given on a device of ``product``."""
+    from ovtsuite.flash import kline_j2534 as KJ
+
+    class Ch(MockJ2534Channel):
+        def set_config(self, **kw):
+            seen.extend(kw)
+
+    class Dev(MockJ2534Dev):
+        def connect(self, protocol, baud, flags=0):
+            return Ch(self.ecu, protocol)
+
+    seen = []
+    dev = Dev(MockEcu(bytearray(bytes(E.CAL_SIZE))))
+    if product is not None:
+        dev.product = product
+    link = J2534KLine(dev, fast_init=False)
+    link._connect_channel()
+    return seen, KJ
+
+
+def test_openport_behind_its_dll_keeps_w2_w3_at_the_device_default():
+    # an OpenPort's firmware sits out W2/W3 before the inverted KB2, which
+    # the EDC16 does not wait for; the vendor DLL (in-process or bridged) is
+    # one too, not only the direct-USB class
+    seen, KJ = _slow_init_config("Tactrix Inc. OpenPort 2.0 J2534 ISO/CAN/VPW/PWM")
+    assert "W2" not in seen and "W3" not in seen and "W4" in seen
+    seen, _ = _slow_init_config("Scanmatik SM2 USB")
+    assert "W2" in seen and "W3" in seen
+    seen, _ = _slow_init_config(None)
+    assert "W2" in seen and "W3" in seen
+    assert KJ.is_openport(type("OpenPort", (), {})())
+
+
 def test_a_reply_in_pieces_is_put_back_together():
     ch = _SplitChannel([[bytes.fromhex("0001"), bytes.fromhex("7677")]])
     k = _link_on(ch)
@@ -474,3 +525,20 @@ def test_a_5_baud_fallback_waits_for_a_quiet_line_after_unanswered_fast_inits(mo
     kinds = [e for e in events if e[0] != "sleep" or e[1] >= 1.0]
     assert kinds == [("fast", None), ("fast", None), ("fast", None),
                      ("sleep", KJ.FAST_TO_SLOW_QUIET_S), ("slow", None)]
+
+
+def test_a_kwp_frame_sent_for_an_immediate_read_comes_back_whole():
+    # The data logger's Kwp2000 sends its fast requests through the link's
+    # write_before_read. That is the KW1281 one-byte ack, which keeps only the
+    # first reply byte: the body read then came up short ("short read (0/1)")
+    # and the logger could not connect over an SM2. A frame goes out as one
+    # framed exchange with the whole reply in the read buffer.
+    from ovtsuite.flash.kwp import Kwp2000
+    reply = bytes.fromhex("82F110508 9".replace(" ", "")) + b"\x5C"
+    ch = _SplitChannel([[reply]])
+    k = _link_on(ch)
+    kw = Kwp2000(k, controller=0x10)
+    kw.fast = True
+    kw.P3 = kw.P4 = 0.0
+    msg = kw.send_receive(0x10, b"\x89")
+    assert (msg.service, bytes(msg.body)) == (0x50, b"\x89")

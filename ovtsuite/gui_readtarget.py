@@ -35,6 +35,10 @@ from .project import delta as _d
 VERSION, BRANCH = "version", "branch"
 
 
+class Cancelled(ValueError):
+    """The user cancelled adding the read (nothing to report): ask again."""
+
+
 @dataclass
 class Target:
     """One binary (set) a read can be added to, and the branch it goes on."""
@@ -117,6 +121,42 @@ def find(win, doc, data: bytes, name: str, eeprom: Optional[bytes] = None) -> Ta
             continue                    # another size / parts: another software
         out.append(Target(s.id, b.id, s.name, b.name, b.head, images, source,
                           n, _note(s, ident.facts)))
+    return out
+
+
+def find_eeprom(win, doc, data: bytes, platform: str) -> Targets:
+    """The EEPROM sets (companions, platform ``platform``) of ``doc``'s
+    project an EEPROM read ``data`` can be added to, on each one's working
+    branch: the one in front first (or the one the flash in front links),
+    then the rest. Its ``images`` stay empty -- :func:`add` is given the
+    EEPROM as ``eeprom``. A set holding an EEPROM of another size is left out."""
+    from .project import companions as _co
+    out = Targets()
+    proj = doc.project
+    ref = getattr(getattr(win, "current", None), "project_ref", None)
+    front = getattr(ref, "sid", None) if ref is not None and ref.doc is doc else None
+    if front is not None:
+        linked = _co.links(proj, front).get("eeprom")
+        if linked is not None:
+            front = linked.id
+    for s in sorted(proj.sets, key=lambda x: x.id != front):
+        if s.platform != platform:
+            continue
+        b = _working_branch(win, doc, s)
+        m = _co.main_member(s)
+        if b is None or m is None or m.id != "eeprom":
+            continue
+        try:
+            have = proj.state(s.id, b.head).get(m.id)
+        except Exception:                               # noqa: BLE001
+            continue
+        if have is not None and len(have) != len(data):
+            continue
+        n = (len(data) if have is None
+             else sum(x != y for x, y in zip(have, data)))
+        used = ", ".join(f.name for f in _co.flashes_using(proj, s.id))
+        out.append(Target(s.id, b.id, s.name, b.name, b.head, {}, {}, n,
+                          "EEPROM of %s" % used if used else ""))
     return out
 
 
@@ -211,8 +251,34 @@ def add_button(box: QtWidgets.QMessageBox, mode: str, targets: Targets,
     return btn
 
 
+def _settle_unsaved(win, tab, set_name: str, branch_name: str) -> None:
+    """The tab the read would become the latest version of has unsaved
+    changes: save them first (they become a version, the read goes on top),
+    discard them (the tab then shows the read), or cancel (:class:`Cancelled`)."""
+    SB = QtWidgets.QMessageBox.StandardButton
+    box = QtWidgets.QMessageBox(
+        QtWidgets.QMessageBox.Icon.Warning, "Unsaved changes",
+        "The tab of %s (%s) has unsaved changes, and the read would become "
+        "its latest version." % (set_name, branch_name),
+        SB.Save | SB.Discard | SB.Cancel, win)
+    box.setInformativeText(
+        "Save them first (they are kept as a version, with the read on top), "
+        "or discard them? (Cancel goes back, to add the read as a branch "
+        "instead, say.)")
+    box.button(SB.Save).setText("Save changes first")
+    box.button(SB.Discard).setText("Discard changes")
+    box.setDefaultButton(SB.Save)
+    r = box.exec()
+    if r == SB.Save:
+        if not tab.save_checked(tab_only=True) or tab.is_dirty():
+            raise Cancelled("not saved")
+    elif r != SB.Discard:
+        raise Cancelled("cancelled")
+
+
 def add(win, doc, target: Target, mode: str, data: bytes, name: str,
-        eeprom: Optional[bytes] = None, source: Optional[dict] = None):
+        eeprom: Optional[bytes] = None, source: Optional[dict] = None,
+        what: str = "Read"):
     """Add the read to ``target`` as a new ``mode`` (:data:`VERSION` /
     :data:`BRANCH`) and open it. Returns the tab. ValueError, with a sentence
     to show, when it cannot be done (nothing has then been changed)."""
@@ -231,11 +297,10 @@ def add(win, doc, target: Target, mode: str, data: bytes, name: str,
     tab = next((t for t in doc.tabs(win) if t.project_ref.sid == s.id
                 and t.project_ref.bid == b.id), None)
     if mode == VERSION and tab is not None and tab.is_dirty():
-        raise ValueError(
-            "The tab of %s (%s) has unsaved changes, and the read would "
-            "become its latest version. Save or undo them first, or add the "
-            "read as a branch." % (s.name, b.name))
-    label = "Read %s" % time.strftime("%Y-%m-%d %H:%M")
+        _settle_unsaved(win, tab, s.name, b.name)       # Cancelled: ask again
+        if b.head != target.after:      # saved: the read goes on top of that
+            target.after = b.head
+    label = "%s %s" % (what, time.strftime("%Y-%m-%d %H:%M"))
     src = dict(target.source or {})
     src.update(source or {})
     images = dict(target.images)

@@ -54,7 +54,8 @@ def find_cal_marker(data: bytes, start: int = 0, end: int = None) -> int:
 
 #: The EDC16U31/U34 internal (MPC5xx) flash: 512 KiB of PowerPC code, a vector
 #: table at 0, and the CAFEAFFE descriptor at 0x403C -- as a plain file it is
-#: 0x81000 bytes (4 KiB of 0xFF after the flash), some tools save 0x80100.
+#: 0x81000 bytes (the flash, then its configuration block padded with 0xFF),
+#: some tools save 0x80200 or 0x80100.
 MPC_MIN, MPC_MAX = 0x80000, 0x81000
 MPC_DESCRIPTOR_AT = 0x403C
 MPC_IDENT_AT = 0x4010
@@ -90,12 +91,15 @@ def mpc_ident(data: bytes) -> dict:
 
 
 #: The forms an MPC image is saved in, as ``(key, size or None, label)``: the
-#: plain image padded to 0x81000 (4 KiB of 0xFF after the flash), the same cut
-#: to 0x80100 (some tools) or to the bare 512 KiB flash, and the compressed
+#: plain image padded to 0x81000 (the flash and its configuration block -- the
+#: 512-byte shadow row, see :mod:`ovtsuite.mpc` -- padded to 4 KiB with 0xFF), the
+#: same cut to 0x80200 (the flash and the whole row), to 0x80100 (some tools: half
+#: of it) or to the bare 512 KiB flash, and the compressed
 #: ``.MPC`` (XOR-0xD9 over a zlib stream plus a 4-byte trailer, as the BDM
 #: tools of the Dimsport family write it; see :mod:`ovtsuite.mpc`).
 MPC_FORMATS = (
     ("plain81000", 0x81000, "Plain image, 0x81000 bytes (.mpc / .bin)"),
+    ("plain80200", 0x80200, "Plain image, 0x80200 bytes (.mpc / .bin)"),
     ("plain80100", 0x80100, "Plain image, 0x80100 bytes (.mpc / .bin)"),
     ("plain80000", 0x80000, "Plain image, 0x80000 bytes (.mpc / .bin)"),
     ("encoded", None, "Compressed .MPC (XOR / zlib)"),

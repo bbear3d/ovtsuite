@@ -87,7 +87,9 @@ the tuned external flash as a plain image, no container.
 ## `.MPC` (internal-flash image, BDM/Dimsport export)
 
 The EDC16U31's internal flash (the MPC5xx program + library area, 0x81000
-bytes: 512 KiB flash image + 4 KiB of `0xFF`) is exported/imported as:
+bytes: 512 KiB flash image + the chip's configuration block -- 512 bytes of
+shadow row -- padded to 4 KiB with `0xFF`; blank on every unit seen) is
+exported/imported as:
 
 ```
 file = XOR(0xD9, zlib_stream || trailer[4])
@@ -132,7 +134,9 @@ Decoded image layout:
 
 ```
 0x00000 - 0x7FFFF   512 KiB MPC5xx flash image (PowerPC, vector table at 0)
-0x80000 - 0x80FFF   4 KiB, 0xFF filled
+0x80000 - 0x801FF   the configuration block (the flash's 512-byte shadow row;
+                    0xFF when erased, as on every unit seen)
+0x80200 - 0x80FFF   padding, 0xFF
 ```
 
 That's `ovtsuite.edc16.checksum16.SIZE_KN` -- see `docs/CHECKSUMS.md` for the

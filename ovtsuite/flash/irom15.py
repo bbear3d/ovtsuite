@@ -11,7 +11,7 @@ mapped at CPU-bus 0x000000-0x007FFF. Counting ``CALLS 00H, <off>`` across the
 code area of the reference images gives ~1000 calls per image into segment 0,
 **99.4-99.8% of them at offsets <= 0x7FFF** and clustered below 0x3840 --
 which is what fixes the ROM's size and says the library really is there. The
-V4.1 checksum worker the verify driver calls (``CALLS 00H, 1584H``, i.e.
+EDC15 checksum worker the verify driver calls (``CALLS 00H, 1584H``, i.e.
 ``sub_1584``) is one of those routines; :func:`ovtsuite.flash.loaders.
 loader_checksum` is its already-ported form.
 
@@ -143,7 +143,7 @@ def rom_checksum(data) -> Tuple[int, int]:
     """``(r1, r6)`` from a zero-seeded run of the ECU's own checksum worker over
     the dump -- the same quantity the EDC15 boot path computes over its internal
     ROM."""
-    from ..edc15.v41 import run       # the EDC15 module's checksum worker
+    from ..edc15.verify15 import run       # the EDC15 module's checksum worker
     data = bytes(data)
     end = len(data) & ~1
     word = lambda a: data[a] | (data[a + 1] << 8)
@@ -168,7 +168,7 @@ def check(data, image=None) -> Report:
     Pass ``image`` -- any EDC15 flash image that carries the ROM self-test -- to
     turn the structural guesses into a decision: the boot path checksums the ROM
     and compares it with a dword stored in flash, so the image states exactly what
-    a correct dump must come to. See :func:`ovtsuite.edc15.v41.irom_check`.
+    a correct dump must come to. See :func:`ovtsuite.edc15.verify15.irom_check`.
 
     The image need not come from the same ECU, or even the same engine family: all
     17 EDC15 reference images -- VP37 and PD, both verify-driver generations --
@@ -180,18 +180,18 @@ def check(data, image=None) -> Report:
                  vector_entries=vector_entries(data),
                  doubled_fraction=doubled_fraction(data),
                  filler_fraction=filler_fraction(data))
-    v41 = None
+    verify15 = None
     if image is not None:
         # Comparing against the value the image states needs the EDC15
         # module's emulation of the ECU's checksum worker; the structural
         # checks below do not.
         try:
-            from ..edc15 import v41
+            from ..edc15 import verify15
         except ImportError:
             rep.notes.append("not compared with the flash image's stated ROM "
                              "checksum: the Bosch EDC15 module is not installed")
-    if v41 is not None:
-        site = v41.irom_check(image)
+    if verify15 is not None:
+        site = verify15.irom_check(image)
         if site is not None:
             rep.expected_sum = site.expected
             if len(data) >= site.length:

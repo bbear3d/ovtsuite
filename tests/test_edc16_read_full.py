@@ -209,11 +209,11 @@ def test_boot_is_never_requested(monkeypatch):
     ecu = Recorder()
     out, stages = _read(monkeypatch, ecu, blocks=("boot", SMALL))
     assert ecu.uploads and all(a >= B.PROGRAM_START for a in ecu.uploads)
-    assert any("Boot is not readable over OBD" in m for m in stages)
+    assert not any("refused" in m or "padded" in m for m in stages)
     assert _program(out) == bytes(_byte(a) for a in range(BASE, BASE + SIZE))
 
 
-def test_boot_alone_opens_no_session(monkeypatch):
+def test_boot_alone_uploads_nothing(monkeypatch):
     ecu = Recorder()
     out, _stages = _read(monkeypatch, ecu, blocks=("boot",))
     assert ecu.uploads == [] and ecu.packets == 0
@@ -305,3 +305,140 @@ def test_cal_read_fails_when_an_upload_stays_short(monkeypatch):
     with pytest.raises(KLineError) as ei:
         _read_cal(monkeypatch, ecu)
     assert "0x1A0000-0x1AFFFF stayed corrupt or missing" in str(ei.value)
+
+
+class _NoMpcEcu(Ecu):
+    """An ECU that refuses every upload in the internal flash (EDC16U34)."""
+
+    def _handle(self, req):
+        if req[0] == 0x35 and int.from_bytes(req[1:4], "big") >= B.MPC_VMA:
+            return bytes([0x7F, 0x35, 0x33])
+        return super()._handle(req)
+
+
+def test_an_mpc_the_ecu_refuses_in_full_is_not_returned(monkeypatch):
+    """A blank (all 0xFF) internal flash must not come back as if it were read:
+    it would be stored in the project and could be written over the real one."""
+    small_mpc = dataclasses.replace(B.MPC, read=(B.MPC_ADDR, B.MPC_ADDR + 0x8000))
+    out, stages = _read(monkeypatch, _NoMpcEcu(), blocks=(SMALL, small_mpc))
+    assert "internal" not in out
+    assert out["unreadable"] == ["mpc"]
+    assert _program(out) == bytes(_byte(a) for a in range(BASE, BASE + SIZE))
+    assert any("no internal flash" in m for m in stages)
+    assert not any("refused" in m or "padded" in m for m in stages)
+
+
+def test_a_partly_read_mpc_is_kept(monkeypatch):
+    small_mpc = dataclasses.replace(B.MPC, read=(B.MPC_ADDR, B.MPC_ADDR + 0x8000))
+    out, _stages = _read(monkeypatch, Ecu(refuse=B.MPC_ADDR + 0x4000),
+                         blocks=(small_mpc,))
+    assert "internal" in out and out["unreadable"] == []
+
+
+def test_flash_data_that_contains_7f_23_is_not_a_refusal(monkeypatch):
+    """readMemoryByAddress returning the bytes 7F 23 inside its data is a
+    positive reply, not an NRC."""
+    class Ecu7F23(Ecu):
+        def _handle(self, req):
+            if req[0] == 0x23:
+                return b"\x63" + b"\x11\x22\x7F\x23\xF9" + b"\x00" * (req[4] - 5)
+            return super()._handle(req)
+    monkeypatch.setattr(E, "EDC16_CAN_READ_REOPEN", False)
+    fl = E.Edc16Flash(TT.CanKLine(Ecu7F23(), dest=0x01), log=lambda _m: None)
+    fl._fast = True
+    fl.open_read_session("Low", False, None, reopen=False)
+    assert fl._read_memory_by_address(0x404000, 0x10)[2:5] == b"\x7F\x23\xF9"
+
+
+class _RmaEcu(Ecu):
+    """Answers readMemoryByAddress (0x23) with its own memory: ``shift`` moves
+    the address it reads from (0: the internal flash itself)."""
+    shift = 0
+
+    def _handle(self, req):
+        if req[0] == 0x23:
+            addr = int.from_bytes(req[1:4], "big") + self.shift
+            return b"\x63" + bytes(_byte(a) for a in range(addr, addr + req[4]))
+        return super()._handle(req)
+
+
+def _mpc_read(monkeypatch, ecu):
+    small = dataclasses.replace(B.MPC, read=(B.MPC_ADDR, B.MPC_ADDR + 0x8000))
+    return _read(monkeypatch, ecu, blocks=(small,))
+
+
+def test_the_mpc_head_is_read_by_address_when_it_agrees_with_the_upload(monkeypatch):
+    out, stages = _mpc_read(monkeypatch, _RmaEcu())
+    img = out["internal"]
+    assert img[:0x4000] == bytes(_byte(a) for a in range(B.MPC_VMA, B.MPC_ADDR))
+    assert any("head of the internal flash" in m and "is read" in m for m in stages)
+
+
+def test_the_mpc_head_is_left_blank_when_by_address_reads_other_memory(monkeypatch):
+    """EDC16U34: readMemoryByAddress at 0x4xxxxx is the external flash."""
+    ecu = _RmaEcu()
+    ecu.shift = 0x1001
+    out, stages = _mpc_read(monkeypatch, ecu)
+    assert out["internal"][:0x4000] == b"\xFF" * 0x4000
+    assert any("does not agree" in m for m in stages)
+
+
+class _AliasEcu(Ecu):
+    """An EDC16U34: no internal flash, and readMemoryByAddress shows the
+    external flash again at 0x200000 + address (boot included)."""
+
+    def _handle(self, req):
+        if req[0] == 0x35 and int.from_bytes(req[1:4], "big") >= B.MPC_VMA:
+            return bytes([0x7F, 0x35, 0x33])
+        if req[0] == 0x23:
+            addr = int.from_bytes(req[1:4], "big")
+            if addr < 0x40000 or addr >= 0x400000:     # boot at its own address
+                return bytes([0x7F, 0x23, 0x33])
+            addr &= 0x1FFFFF
+            return b"c" + bytes(_byte(a) for a in range(addr, addr + req[4]))
+        return super()._handle(req)
+
+
+def test_a_u34_reads_boot_through_the_alias_and_skips_the_mpc(monkeypatch):
+    small_mpc = dataclasses.replace(B.MPC, read=(B.MPC_ADDR, B.MPC_ADDR + 0x8000))
+    out, stages = _read(monkeypatch, _AliasEcu(), blocks=("boot", SMALL, small_mpc))
+    assert out["external"][:0x40000] == bytes(_byte(a) for a in range(0x40000))
+    assert _program(out) == bytes(_byte(a) for a in range(BASE, BASE + SIZE))
+    assert "internal" not in out and not out["padded"]
+    assert out["read"] == ["boot", "program"] and out["unreadable"] == ["mpc"]
+    assert "boot_virtual" not in out
+    assert not any("refused" in m or "could not" in m for m in stages)
+
+
+def test_a_u31_without_the_alias_reads_the_mpc_and_not_boot(monkeypatch):
+    """No alias: the boot area is not asked for; the MPC (upload granted) is."""
+    small_mpc = dataclasses.replace(B.MPC, read=(B.MPC_ADDR, B.MPC_ADDR + 0x8000))
+    out, stages = _read(monkeypatch, Recorder(), blocks=("boot", SMALL, small_mpc))
+    assert out["external"][:0x40000] == b"\xFF" * 0x40000
+    assert "internal" in out
+    assert out["read"] == ["program", "mpc"] and out["unreadable"] == ["boot"]
+    assert not any("refused" in m or "padded" in m for m in stages)
+
+
+def test_boot_without_the_boot_database_is_just_not_read(monkeypatch):
+    """The public build has no boot database: on an ECU that does not give boot
+    out, ticking Boot is not an error or a warning, only 'not on this ECU'."""
+    from ovtsuite import bootdb
+    monkeypatch.setattr(bootdb, "available", lambda: False)
+    out, stages = _read(monkeypatch, Recorder(), blocks=("boot", SMALL))
+    assert out["read"] == ["program"] and out["unreadable"] == ["boot"]
+    assert "boot_virtual" not in out and not out["padded"]
+
+
+def test_moved_counts_what_was_uploaded_not_the_padded_image(monkeypatch):
+    """A calibration-only read is a 2 MB image of which 32 KB came off the ECU."""
+    ecu = Recorder()
+    small_cal = dataclasses.replace(B.CAL, read=(B.CAL_START, B.CAL_START + 0x8000))
+    out, _stages = _read(monkeypatch, ecu, blocks=(small_cal,))
+    assert len(out["external"]) == B.FULL_SIZE
+    assert out["moved"] == 0x8000
+
+
+def test_moved_leaves_out_what_the_ecu_refused(monkeypatch):
+    out, _stages = _read(monkeypatch, Ecu(refuse=BASE + 0xC000))
+    assert out["moved"] == SIZE - 0x4000

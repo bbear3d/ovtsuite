@@ -352,18 +352,18 @@ def _item(lst, *words):
         lst.setCurrentRow(0)
 
 
-@shot("tools-feature-switches", BASE, size=(1180, 760),
-      what="Feature switches on an EDC16 file, cruise control chosen")
-def tools_feature_switches(ctx):
+@shot("tools-function-switches", BASE, size=(1180, 760),
+      what="Function switches on an EDC16 file, cruise control chosen")
+def tools_function_switches(ctx):
     from ovtsuite import gui_featureswitch
     w = ctx.main_window(ctx.ref("edc16_lq"))
     ws = w.current
     why = gui_featureswitch.availability(ws)
     if why:
         raise Skip(why)
-    dlg = gui_featureswitch.open_for(ws)    # as Tools > Feature switches does
+    dlg = gui_featureswitch.open_for(ws)    # as Tools > Function switches does
     if dlg is None:
-        raise Skip("the Feature switches window did not open")
+        raise Skip("the Function switches window did not open")
     _item(dlg.list, "cruise", "EGR")
     ctx.settle(300)
     return dlg

@@ -22,7 +22,9 @@ from PySide6 import QtCore, QtWidgets
 
 from . import image as _image
 from . import edc16 as _edc16
+from . import gui_bdm as _gui_bdm
 from . import gui_edc16 as _gui16
+from . import gui_vdo_mem as _gui_vdo_mem
 from . import edc15 as _edc15
 from . import edc15boot as _boot
 from . import climatronic as _clim
@@ -223,6 +225,12 @@ def _j2534_devices():
     return out
 
 
+def _bdm_devices():
+    """(data, label) for a BDM-100 on USB (listed whatever its driver state)."""
+    from . import bdm100_devices
+    return bdm100_devices.list_devices()
+
+
 def list_ports():
     """(device, label) for every usable port: directly-driven FTDI cables
     first (2 ms latency timer, no driver settings to tweak), then the
@@ -405,7 +413,8 @@ class _Worker(QtCore.QThread):
                  hvac_selective=False, edc16=None, uds_cal_only=False,
                  zf_transport="auto", vdo_verify=False, vdo_fix_key=False,
                  vdo_changes_from=None, vdo_override=False,
-                 vdo_keep_odometer=False):
+                 vdo_keep_odometer=False, eeprom_changes_from=None,
+                 vdo_mem=None):
         super().__init__()
         self._op = op                       # read | write | ee_read | ee_write | backup
         self._ecu = ecu                     # "EDC16" | "EDC15"
@@ -423,6 +432,9 @@ class _Worker(QtCore.QThread):
         self._vdo_fix_key = vdo_fix_key     # C5 cluster write: correct a key mismatch (Advanced)
         #: the file as opened, to write only the changes (None: the whole EEPROM)
         self._vdo_changes_from = vdo_changes_from
+        #: EDC15 EEPROM write: the EEPROM as it was before the edits, to write
+        #: only the bytes edited (None: every byte that differs from the ECU's)
+        self._eeprom_changes_from = eeprom_changes_from
         #: a chip read's odometer is not decoded: keep the cluster's own
         self._vdo_keep_odo = vdo_keep_odometer
         #: Options > Flasher > Override binary detection (detect_override)
@@ -440,6 +452,7 @@ class _Worker(QtCore.QThread):
         #: is off: opened in run(), from Tools > Options > Flasher
         self._trace = None
         self._edc16 = edc16 or {}           # EDC16 block / probe options (gui_edc16.prepare)
+        self._vdo_mem = vdo_mem or {}       # VDO memory/NEC-ROM options (gui_vdo_mem.prepare)
         self._probe = probe                 # Cluster/ABS: bus probe instead of a read
         self._stop = threading.Event()
         self._vdo_ask = threading.Event()   # set when the mismatch prompt is answered
@@ -575,17 +588,17 @@ class _Worker(QtCore.QThread):
             # TransferData ~5x slower than the module wants. We still advertise the safe
             # default t3_ms in A0 (pace_ecu only speeds our sends to the ECU's number).
             # pace_ecu: send at the module's advertised ~1 ms interframe.
-            # inter_send_ms=4.0: a ~4 ms breather before each chunk (matches ODIS)
+            # inter_send_ms=4.0: a ~4 ms breather before each chunk (matches the vendor tool)
             # so the module finishes the previous chunk's flash write before we
             # start the next -- this is what eliminates the 9x not-ready flow
-            # control (measured: 1985 -> 9, i.e. ODIS's ~13).
+            # control (measured: 1985 -> 9, i.e. the vendor tool's ~13).
             # tx_ack_every=0: request an ACK only at the ECU's own block size
             # (BS=0x0F=15 from its A1), i.e. ~1 ack per 102-byte chunk. An earlier
             # tx_ack_every=4 was a workaround from BEFORE the inter_send_ms breather
             # existed (acking every 15 with no breather overran the module); with
             # the breather in place the workaround is obsolete and only added
-            # ~2.5x the ack round-trips (9393 vs ODIS's 3764), the whole residual
-            # gap vs ODIS. Now paced by inter_send_ms, not by forced early acks.
+            # ~2.5x the ack round-trips (9393 vs the vendor tool's 3764), the whole residual
+            # gap vs the vendor tool. Now paced by inter_send_ms, not by forced early acks.
             clim_params = ({"pace_ecu": True, "tx_ack_every": 0, "inter_send_ms": 4.0}
                            if self._ecu == "Climatronic" else {})
             # EDC16: send pacing level and, for a read, the T3 we advertise --
@@ -1039,7 +1052,7 @@ class _Worker(QtCore.QThread):
         # Programming-session flash driven from an .sgo/.hvac. flash_write() does
         # the programming session (10 85) + write security (27 01/02, key
         # seed+0x05814A05) itself and handles the ECU-initiated channel reconnect
-        # after each erase -- the exact car-captured ODIS sequence.
+        # after each erase -- the exact car-captured vendor-tool sequence.
         src = self._image
         from .hvac_image import HvacImage, HvacImageError
         if isinstance(src, HvacImage):
@@ -1138,7 +1151,7 @@ class _Worker(QtCore.QThread):
         version. Both SecurityAccess levels are known (write/programming
         27 01/02 = the SGO SA2 tape; read/diagnostic 27 03/04 = seed+0x2BD7);
         the full-image dump uses the programming level + 10 85, driven inside
-        AbsEsp8.dump(). OBD write needs a RAM flash-loader from an ODIS capture
+        AbsEsp8.dump(). OBD write needs a RAM flash-loader from a vendor-tool capture
         and is not implemented yet."""
         if self._probe:
             return self._probe_bus(link, "ABS")
@@ -1271,6 +1284,9 @@ class _Worker(QtCore.QThread):
         if self._transport == "can":
             raise KLineError("The VDO cluster is K-line only (KW1281 at 0x17).")
         log = lambda m: self.stage.emit(m)
+        if self._op in _gui_vdo_mem.OPS:
+            self.finished_ok.emit(_gui_vdo_mem.run(self, link, self._op, self._vdo_mem))
+            return
         if self._op == "read":
             data, meta = _vdo.read_cluster(link, log=log, on_percent=self.percent.emit,
                                            is_stop=self._stop.is_set,
@@ -1561,7 +1577,9 @@ class _Worker(QtCore.QThread):
         elif self._op == "ee_write":
             flash.connect("V", "Low", loader="eeprom", is_stop=stop)
             back, _n = flash.write_eeprom(self._image, on_stage=self.stage.emit,
-                                          on_percent=self.percent.emit, is_stop=stop)
+                                          on_percent=self.percent.emit, is_stop=stop,
+                                          changes_from=self._eeprom_changes_from,
+                                          force_full=self._force_full)
             self.finished_ok.emit(back)
         elif self._op == "restore":
             flash_img, ee = self._image
@@ -1580,7 +1598,7 @@ class _Worker(QtCore.QThread):
             flash.connect("V", "Low", loader="eeprom", is_stop=stop)
             flash.write_eeprom(ee, on_stage=self.stage.emit,
                                on_percent=lambda p: self.percent.emit(80 + p * 20 // 100),
-                               is_stop=stop)
+                               is_stop=stop, force_full=self._force_full)
             self.finished_ok.emit(None)
         elif self._op == "backup":
             # Full backup: flash first, let the ECU reboot, then EEPROM.
@@ -1635,7 +1653,8 @@ class _PortScanWorker(QtCore.QThread):
     def run(self):
         t0 = time.monotonic()
         try:
-            devs = _can_devices() if self._kind == "can" else kline_devices()
+            devs = (_can_devices() if self._kind == "can"
+                    else _bdm_devices() if self._kind == "bdm" else kline_devices())
         except Exception:
             devs = []
             _debug_log("EXCEPTION scanning %s devices (gen %d, %.1fs before failing):\n%s"
@@ -1652,14 +1671,18 @@ class _PortScanWorker(QtCore.QThread):
 class FlashDialog(QtWidgets.QDialog):
     """Read from / write to an EDC16 or EDC15 ECU over a K-line cable."""
 
-    def __init__(self, window, mode="read", eeprom_image=None):
-        # standalone mode (ovtsuite --flasher) has no main window to be owned by
-        super().__init__(getattr(window, "dialog_parent", window))
+    def __init__(self, window, mode="read", eeprom_image=None, owner=None):
+        # standalone mode (ovtsuite --flasher) has no main window to be owned
+        # by; ``owner`` (the EEPROM editor) keeps it in front of a dialog
+        super().__init__(owner or getattr(window, "dialog_parent", window))
         self._window = window
         self._standalone = bool(getattr(window, "standalone", False))
         self._worker = None
         self._op = None
         self._eeprom_image = eeprom_image
+        # set by an owner that must close first: it is handed the finished
+        # read's loader to run once it has gone (see _hand_over)
+        self.hand_over_to = None
         try:
             from ..gui import app_icon
             self.setWindowIcon(app_icon())
@@ -1687,6 +1710,7 @@ class FlashDialog(QtWidgets.QDialog):
         self.transport_box = QtWidgets.QComboBox()
         self.transport_box.addItem("K-line", "kline")
         self.transport_box.addItem("CAN-Bus", "can")
+        self.transport_box.addItem("BDM", "bdm")
         self.transport_box.currentIndexChanged.connect(self._transport_changed)
         trow.addWidget(self.transport_box)
         # No CAN-destination-address picker: every CAN-capable ECU has exactly one
@@ -1712,7 +1736,9 @@ class FlashDialog(QtWidgets.QDialog):
         pair.setToolTip("Add a KW-Dash head unit so its cable appears in this list.")
         pair.clicked.connect(self._pair_head_unit)
         row.addWidget(pair)
+        self.pair_btn = pair
         v.addLayout(row)
+        v.addWidget(_gui_bdm.make_widgets(self, row))
 
         row2 = QtWidgets.QHBoxLayout()
         row2.addWidget(QtWidgets.QLabel("ECU:"))
@@ -1784,20 +1810,24 @@ class FlashDialog(QtWidgets.QDialog):
         # Audi C5-family cluster write: correct a key mismatch. Deliberately
         # NOT remembered between sessions (unlike vdo_verify_chk above) --
         # a one-off choice for a cross-cluster write, not a setting to leave on.
-        self.vdo_fix_key_chk = QtWidgets.QCheckBox("Correct the key before writing")
+        self.vdo_fix_key_chk = QtWidgets.QCheckBox(
+            "Convert a file from another cluster before writing")
         self.vdo_fix_key_chk.setToolTip(
             "An " + _platforms.vdo.AUDI_CLUSTER_NAME + " enciphers its EEPROM with a key of its "
-            "own. If this file's key does not match the connected cluster's, "
-            "the write is refused; this corrects just the four words that "
-            "carry it, nothing else, before writing. Off by default: most "
-            "writes are a cluster's own file, which already matches.")
+            "own, and keeps a table that belongs to its firmware. A file "
+            "from another cluster is refused; this converts it first: the "
+            "words and erased bytes that carry the key are set for this "
+            "cluster, and its own firmware table is kept. The car's "
+            "configuration is the file's. Off by default: most writes are "
+            "a cluster's own file, which already matches.")
         self.vdo_fix_key_chk.setVisible(False)    # in Advanced (below)
         self.fast_disable_chk = QtWidgets.QCheckBox("Disable Fast Init")
         self.fast_disable_chk.setChecked(False)      # fast init is the K-line default
         self.fast_disable_chk.setToolTip(
             "By default K-line uses ISO 14230 fast init (break pulse on a serial cable; "
             "hardware on a J2534 device), which the later CAN-init-only EDC16 ECUs need. "
-            "Check this to force the 5-baud slow init instead (older K-line-init ECUs).")
+            "Check this to force the 5-baud slow init instead (older K-line-init ECUs, or "
+            "a J2534 device whose fast init gets no answer: it saves the failed attempts).")
         # ZF6HP over UDS (6HP28) only -- the counterpart of Force full write,
         # which applies over TP 2.0 only. _zf_options_sync shows whichever one
         # the next write would use.
@@ -1881,6 +1911,7 @@ class FlashDialog(QtWidgets.QDialog):
         # EDC16 research probes: built by gui_edc16, placed in Advanced below and
         # shown only when gui_edc16.RESEARCH_TOOLS is on.
         _gui16.make_research_widgets(self)
+        _gui_vdo_mem.make_widgets(self)
         self.ee_read_btn = QtWidgets.QPushButton("Read EEPROM")
         self.ee_read_btn.clicked.connect(lambda: self._start("ee_read"))
         self.ee_write_btn = QtWidgets.QPushButton("Write EEPROM...")
@@ -1987,6 +2018,13 @@ class FlashDialog(QtWidgets.QDialog):
         advc.addWidget(self.vdo_fix_key_chk)
         advc.addStretch(1)
         abox.addLayout(advc)
+        # VDO cluster: memory / NEC ROM research tools (gui_vdo_mem)
+        advm = QtWidgets.QHBoxLayout()
+        advm.addWidget(self.vdo_mem_btn)
+        advm.addWidget(self.vdo_nec_btn)
+        advm.addWidget(self.vdo_nec_high_btn)
+        advm.addStretch(1)
+        abox.addLayout(advm)
         advg = QtWidgets.QHBoxLayout()           # Scanmatik SM2 GPT test + its options
         advg.addWidget(self.prog_gptverify_btn)
         advg.addWidget(self.prog_gptverify_find_btn)
@@ -2026,6 +2064,7 @@ class FlashDialog(QtWidgets.QDialog):
                               self.gpt_force_ee_chk,
                               self.probe_chk, self.vdo_verify_chk,
                               self.vdo_fix_key_chk,
+                              self.vdo_mem_btn, self.vdo_nec_btn, self.vdo_nec_high_btn,
                               self.zf_transport_row)
         self._adv_sync()
         self._init_size()
@@ -2172,7 +2211,8 @@ class FlashDialog(QtWidgets.QDialog):
         if edc15:
             self.force_full.setText("Force full write")
             self.force_full.setToolTip(
-                "Rewrite all 11 sectors, even the ones that already match.")
+                "Rewrite all 11 sectors, even the ones that already match. "
+                "Write EEPROM likewise sends all 512 bytes.")
             self.note.setText(
                 "Read goes into a project (this one or a new one). Write reprograms only "
                 "the changed sectors, then verifies. <b>Do not disconnect during a write.</b>")
@@ -2192,7 +2232,7 @@ class FlashDialog(QtWidgets.QDialog):
         # (security key, transferData cipher, and write_areas() mechanics are all
         # solved -- see ovtsuite.flash.zf6hp) even though it shares the rest of
         # the "clim" UI shape (CAN-only, no EEPROM/backup/boot/staged).
-        # Climatronic write is now IMPLEMENTED (car-captured ODIS sequence, see
+        # Climatronic write is now IMPLEMENTED (car-captured vendor-tool sequence, see
         # climatronic.flash_write); only the Cluster stays read-only. force_full
         # stays hidden for both (the HVAC writer always writes all blocks).
         read_only_clim = self._ecu() in ("Climatronic", "Cluster", "ABS", "Aisin TRx")   # visual shape
@@ -2205,12 +2245,12 @@ class FlashDialog(QtWidgets.QDialog):
         # .hvac carries the baseline; a .sgo falls back to a full write.
         self.hvac_selective.setVisible(self._ecu() == "Climatronic" and not held)
         self.staged_chk.setVisible(not clim)
-        # Bus-probe and CAN-traffic-log are reverse-engineering aids, not day-to-day
+        # Bus-probe and CAN-traffic-log are protocol-investigation aids, not day-to-day
         # flashing tools -- useful while Climatronic/Cluster support is still being
         # bench-verified (both remain read-only), but ZF6HP's read/write protocol is
         # fully solved, bench-verified and speed-tuned (see zf6hp-flash-transport.md /
         # zf6hp-write-speed.md project notes), so it no longer shows either one.
-        # The area probe is a ZF6HP reverse-engineering aid: a normal read covers
+        # The area probe is a ZF6HP protocol-investigation aid: a normal read covers
         # only the calibration window (READ_AREAS), which carries no program code,
         # so this asks the TCU whether the code areas are readable at all.
         # ZF6HP covers the 6HP19/26 (KWP2000 over TP 2.0) AND the 6HP28 (UDS):
@@ -2230,6 +2270,8 @@ class FlashDialog(QtWidgets.QDialog):
         self._adv_visible(self.probe_chk, diag_ecu)
         self._adv_visible(self.vdo_verify_chk, self._ecu() == VDO_ECU)
         self._adv_visible(self.vdo_fix_key_chk, self._ecu() == VDO_ECU)
+        for _name in _gui_vdo_mem.WIDGETS:
+            self._adv_visible(getattr(self, _name), self._ecu() == VDO_ECU)
         if not diag_ecu:
             self.probe_chk.setChecked(False)
         if clim:                                    # staged path must never fire for HVAC
@@ -2288,6 +2330,7 @@ class FlashDialog(QtWidgets.QDialog):
 
         if self._ecu() == VDO_ECU:
             self._vdo_ui()
+        _gui_bdm.sync(self)                         # BDM: no speed / fast init / head unit
         if hasattr(self, "_adv_base"):
             self._adv_refit()                       # Advanced open: its rows changed
 
@@ -2449,8 +2492,8 @@ class FlashDialog(QtWidgets.QDialog):
             if can:
                 if self._ecu() in KLINE_ONLY_ECUS:
                     self.ecu_box.setCurrentText("EDC16")
-            elif self._ecu() in CAN_ONLY_ECUS:
-                self.ecu_box.setCurrentText("EDC16")
+            elif kind == "bdm" or self._ecu() in CAN_ONLY_ECUS:
+                self.ecu_box.setCurrentText("EDC16")      # BDM is EDC16 only (gui_bdm)
         finally:
             self._ecu_from_transport = False
         self.ecu_box.setEnabled(True)               # EDC16 is the one ECU on both transports
@@ -2464,6 +2507,7 @@ class FlashDialog(QtWidgets.QDialog):
         if want:
             self._pending_port_repr = want
         self._refresh_ports()                       # rebuilds ports -> _port_changed
+        _gui_bdm.sync(self)
 
     def _port_changed(self, *_):
         """After the K-line port changes, re-apply the fast-init default and rebuild
@@ -2471,6 +2515,9 @@ class FlashDialog(QtWidgets.QDialog):
         self._remember_port()
         if not hasattr(self, "fast_disable_chk") or not hasattr(self, "speed_box"):
             return                                   # still building the dialog
+        if self._transport_kind() == "bdm":
+            _gui_bdm.on_port(self)                   # the driver button / warning line
+            return
         if self._is_can():
             return
         self._apply_fast_init_default()
@@ -2491,7 +2538,7 @@ class FlashDialog(QtWidgets.QDialog):
     def _can_choose_fast_init(self):
         if self._is_can():
             return False
-        return self._ecu() == "EDC15" or not is_j2534(self.port_box.currentData())
+        return True
 
     def _staged_available(self):
         """(available, why not) for the current device, ECU and operation.
@@ -2581,18 +2628,15 @@ class FlashDialog(QtWidgets.QDialog):
 
     def _apply_fast_init_default(self):
         """Fast-init default follows the ECU (and cable): EDC15 uses 5-baud SLOW init
-        on any cable; EDC16 uses fast init, and a J2534 device forces it (those
-        CAN-init-only ECUs need hardware fast init, which J2534 always does)."""
+        on any cable; EDC16 uses fast init first (a J2534 device does it in hardware),
+        and the user may switch it off on any cable."""
         if not hasattr(self, "fast_disable_chk") or self._is_can():
             return
         if self._ecu() == "EDC15":
             self.fast_disable_chk.setChecked(True)   # slow init default (user may override)
             self.fast_disable_chk.setEnabled(True)
-        elif is_j2534(self.port_box.currentData()):
-            self.fast_disable_chk.setChecked(False)  # J2534 hardware fast init, required
-            self.fast_disable_chk.setEnabled(False)
         else:
-            self.fast_disable_chk.setChecked(False)  # EDC16 serial: fast init default
+            self.fast_disable_chk.setChecked(False)  # EDC16: fast init default
             self.fast_disable_chk.setEnabled(True)
 
     def _refresh_ports(self):
@@ -2619,6 +2663,7 @@ class FlashDialog(QtWidgets.QDialog):
             return                            # superseded by a newer scan; drop this result
         try:
             empty = ("(no CAN interface found)" if self._transport_kind() == "can"
+                     else _gui_bdm.empty_text() if self._transport_kind() == "bdm"
                      else "(no serial ports or interfaces found)")
             hint = no_device_hint() if not any(d == OPENPORT_USB for d, _ in devs) else ""
             # Only a hint the user can act on (a missing driver/library) goes in
@@ -2838,7 +2883,9 @@ class FlashDialog(QtWidgets.QDialog):
         size = hint if saved is None else QtCore.QSize(
             max(saved.width(), hint.width()), max(saved.height(), hint.height()))
         self._adv_base = None
-        self.resize(size)
+        # never larger than the screen: a size remembered on a larger one, or
+        # one that grew, would open a dialog spanning the whole display
+        self.resize(_dlgbase.fit_to_screen(self, size))
 
     def _adv_absorb(self):
         """Advanced open: a manual resize since the window was last fitted is
@@ -2997,9 +3044,11 @@ class FlashDialog(QtWidgets.QDialog):
                 j = self.zf_transport_box.findData(zf)
                 self.zf_transport_box.setCurrentIndex(j if j >= 0 else 0)
             tr = vals.get("transport") if transport else None
-            if tr in ("kline", "can") and not (
+            # (BDM is EDC16 only, like the transport list itself says)
+            if tr in ("kline", "can", "bdm") and not (
                     (ecu in KLINE_ONLY_ECUS and tr == "can")
-                    or (ecu in CAN_ONLY_ECUS and tr == "kline")):
+                    or (ecu in CAN_ONLY_ECUS and tr == "kline")
+                    or (tr == "bdm" and ecu != "EDC16")):
                 i = self.transport_box.findData(tr)
                 if i >= 0 and i != self.transport_box.currentIndex():
                     self.transport_box.setCurrentIndex(i)
@@ -3092,6 +3141,10 @@ class FlashDialog(QtWidgets.QDialog):
             self._save_settings()
         except Exception:
             pass
+        session = getattr(self, "_bdm_session", None)
+        job = getattr(self, "_worker", None)
+        if session is not None and (job is None or not job.isRunning()):
+            session.close()                          # let the ECU go
         worker = getattr(self, "_port_scan_worker", None)
         if worker is not None and worker.isRunning():
             # Do NOT wait() here -- that would reintroduce exactly the kind of
@@ -3140,7 +3193,8 @@ class FlashDialog(QtWidgets.QDialog):
                   self.prog_seedprobe_btn, self.prog_bootprobe_btn,
                   self.prog_ramread_btn, self.prog_readfull_btn,
                   self.zf_transport_box, self.uds_cal_only_chk, self.vdo_verify_chk,
-                  self.vdo_fix_key_chk):
+                  self.vdo_fix_key_chk,
+                  self.vdo_mem_btn, self.vdo_nec_btn, self.vdo_nec_high_btn):
             w.setEnabled(not on)
         self.cancel_btn.setEnabled(on)
         if on:
@@ -3152,6 +3206,8 @@ class FlashDialog(QtWidgets.QDialog):
 
     # ---- operations ----
     def _start(self, op):
+        if self._transport_kind() == "bdm":
+            return _gui_bdm.start(self, op)          # no K-line / CAN link to open
         port = self.port_box.currentData()
         can = self._is_can()
         if port is None:
@@ -3181,6 +3237,7 @@ class FlashDialog(QtWidgets.QDialog):
         # ZF6HP: a read takes the Advanced choice as it is ("auto" = TP 2.0, then
         # UDS if nothing answers); a write is resolved here, from the override or
         # the open file, so the confirmation can say which transport it uses.
+        eeprom_changes_from = None
         zf_choice = zf_path = None
         if self._ecu() == "ZF6HP":
             if op == "write":
@@ -3273,19 +3330,19 @@ class FlashDialog(QtWidgets.QDialog):
         elif op == "ee_write":
             image = self._held_eeprom()
             source = "the loaded backup's EEPROM" if image is not None else None
+            baseline = None
             if image is None:
                 image = self._pick_eeprom_file()
+            else:
+                baseline = self._eeprom_baseline()      # the EEPROM may have been edited
             if image is None:
                 return
             info = _edc15.eeprom_info(image)
-            if QtWidgets.QMessageBox.question(
-                    self, "Write EEPROM",
-                    "Write %s to the ECU?\n\n%s\n\n"
-                    "Only bytes that differ from the ECU's current EEPROM are written, "
-                    "then the EEPROM is read back and verified."
-                    % (source or "this 512-byte EEPROM image", _info_text(info))) \
-                    != QtWidgets.QMessageBox.StandardButton.Yes:
+            only = self._confirm_ee_write(source, info, image, baseline)
+            if only is None:
                 return
+            if only and baseline is not None:
+                eeprom_changes_from = baseline[0]
         elif op == "restore":
             try:
                 flash_img = self._prepare_write_image()
@@ -3312,12 +3369,13 @@ class FlashDialog(QtWidgets.QDialog):
         # (The flash trace -- Tools > Options > Flasher -- is the worker's: it
         # reads the options itself, so every ECU and cable is covered.)
         self._busy(True)
-        # K-line fast init: always on for a J2534 device (hardware); the checkbox for
-        # a serial cable (break pulse, default on).  CAN has no fast init.
+        # K-line fast init: the checkbox decides (hardware pulse on a J2534 device,
+        # break pulse on a serial cable; default on).  CAN has no fast init.
         fast_init = (self._ecu() != "EDC15") and (not can) and (
-            is_j2534(port) or not self.fast_disable_chk.isChecked())
+            not self.fast_disable_chk.isChecked())
         zf_uds = self._ecu() == "ZF6HP" and zf_path == "uds"
         self._worker = _Worker(op, self._ecu(), port, self._speed(), image=image,
+                               eeprom_changes_from=eeprom_changes_from,
                                # Force full write is TP 2.0's; Calibration only UDS's
                                force_full=self.force_full.isChecked() and not zf_uds,
                                hvac_selective=self.hvac_selective.isChecked(),
@@ -3485,9 +3543,10 @@ class FlashDialog(QtWidgets.QDialog):
                     "An EDC15 flash image must be 512 KB (0x80000) or 1 MB (0x100000 "
                     "bytes); this file is %d bytes. If it's an EDC16 file, pick ECU: "
                     "EDC16." % len(raw))
-            if recognize and not getattr(prim, "is_edc15", False)                     and not _platforms.edc15.detect(raw):
+            if recognize and not getattr(prim, "is_edc15", False) \
+                    and not _platforms.edc15.detect(raw):
                 raise RuntimeError(
-                    "The current file isn't recognized as an EDC15 (V4.1) image.")
+                    "The current file isn't recognized as an EDC15 image.")
             cs = self._checksum_or_confirm("edc15")
             if cs is not None and not cs.is_supported(raw) and not recognize:
                 return raw                  # unrecognised, so written as it is
@@ -3670,6 +3729,59 @@ class FlashDialog(QtWidgets.QDialog):
             return bytes(self._eeprom_image)
         return self._window_eeprom()
 
+    def _eeprom_baseline(self):
+        """``(bytes, description)`` the held EEPROM is compared with to tell
+        what was edited, or None when the tab keeps no such version."""
+        try:
+            return _baseline.eeprom_baseline(self._window, _edc15.EEPROM_SIZE)
+        except Exception:                               # noqa: BLE001
+            return None
+
+    def _ee_write_box(self, source, info, image, baseline):
+        """The "Write EEPROM" confirmation. When the EEPROM held is an edited
+        one it asks, in the same pop-up, whether to write **only the changes**
+        (the bytes edited since ``baseline``, the rest of the ECU's EEPROM left
+        as it is) or the whole EEPROM; otherwise it is a plain Yes / No."""
+        n = (sum(a != b for a, b in zip(baseline[0], image))
+             if baseline is not None else 0)
+        staged = self.staged_chk.isChecked() and self.staged_chk.isEnabled()
+        text = ("Write %s to the ECU?\n\n%s\n\n"
+                "%s then the EEPROM is read back and verified."
+                % (source or "this 512-byte EEPROM image", _info_text(info),
+                   "Force full write: all 512 bytes are written."
+                   if self.force_full.isChecked() else
+                   "Only bytes that differ from the ECU's current EEPROM are written,"))
+        Std = QtWidgets.QMessageBox.StandardButton
+        Role = QtWidgets.QMessageBox.ButtonRole
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question,
+                                    "Write EEPROM", text, parent=self)
+        box.only_btn = box.whole_btn = None
+        if baseline is not None and n > 0 and not staged:
+            box.setText(text + "\n\n%d byte(s) edited since %s.\n\n"
+                        "Write only the changes, or the whole EEPROM? Only the "
+                        "changes leaves every other byte of the ECU's EEPROM as "
+                        "it is (use it only on the ECU this EEPROM was read "
+                        "from)." % (n, baseline[1]))
+            box.only_btn = box.addButton("Write only the changes", Role.YesRole)
+            box.whole_btn = box.addButton("Write the whole EEPROM", Role.YesRole)
+            cancel = box.addButton(Std.Cancel)
+            box.setDefaultButton(box.only_btn)
+            box.setEscapeButton(cancel)
+        else:
+            box.setStandardButtons(Std.Yes | Std.No)
+        return box
+
+    def _confirm_ee_write(self, source, info, image, baseline):
+        """None: do not write. Else whether to write only the changes."""
+        box = self._ee_write_box(source, info, image, baseline)
+        box.exec()
+        if box.only_btn is not None:
+            clicked = box.clickedButton()
+            if clicked is box.only_btn:
+                return True
+            return False if clicked is box.whole_btn else None
+        return False if box.result() == QtWidgets.QMessageBox.StandardButton.Yes else None
+
     def _window_eeprom(self):
         """The EEPROM that travels with the open file: a full backup's (held
         beside the flash), else the one a native .edc15 container carries."""
@@ -3770,26 +3882,34 @@ class FlashDialog(QtWidgets.QDialog):
                         parent, "Flashing", "Opening the finished read failed: %s" % ex)
                 except Exception:               # noqa: BLE001
                     pass
+        if self.hand_over_to is not None:
+            self.hand_over_to(_run)
+            return
         QtCore.QTimer.singleShot(0, _run)
 
-    def _with_took(self, fn, *args, **kw):
+    def _with_took(self, fn, *args, moved=None, **kw):
         """A call of the window's read hook ``fn`` for ``_hand_over``, told how
-        long the read took (the whole operation, ``_last_elapsed``) when the
+        long the read took (the whole operation, ``_last_elapsed``) and, when
+        the caller knows, how many bytes it moved (``moved``: less than the
+        image's size when only part of the memory was read) -- each when the
         hook takes it."""
         took = self._last_elapsed
         try:
             import inspect
-            takes = "took" in inspect.signature(fn).parameters
+            params = inspect.signature(fn).parameters
         except (TypeError, ValueError):
-            takes = False
-        if takes and took is not None:
+            params = {}
+        if "took" in params and took is not None:
             kw["took"] = took
+        if "moved" in params and moved is not None:
+            kw["moved"] = moved
         return lambda: fn(*args, **kw)
 
-    def _read_loader(self, data, name):
+    def _read_loader(self, data, name, moved=None):
         """What ``_hand_over`` runs to open a finished read (the window's
-        ``load_from_image``)."""
-        return self._with_took(self._window.load_from_image, data, name)
+        ``load_from_image``). ``moved``: bytes actually read, when that is not
+        the whole image."""
+        return self._with_took(self._window.load_from_image, data, name, moved=moved)
 
     def _flashed(self, what):
         """A write succeeded: the source tab's version is marked as flashed
@@ -3822,6 +3942,8 @@ class FlashDialog(QtWidgets.QDialog):
         self.bar.setValue(100)
         if isinstance(result, dict) and result.get("_vdo"):
             return self._done_vdo(op, result)
+        if isinstance(result, dict) and result.get("_vdo_mem"):
+            return _gui_vdo_mem.done(self, op, result)
         if isinstance(result, dict) and result.get("_probe"):
             ids = result.get("unique_ids", {})
             id_lines = "\n".join("  %s  x%d  first=%s" % (k, v[0], v[1])
@@ -3909,7 +4031,13 @@ class FlashDialog(QtWidgets.QDialog):
                                if self._standalone
                                else "Read complete%s — into a project." % how)
             name = "ECU-read-%s" % datetime.datetime.now().strftime("%H%M%S")
-            self._hand_over(self._read_loader(result, name))
+            # an EDC16 calibration read comes back as the whole 2 MB image
+            # (0xFF outside the 512 KB it read): say what was read
+            moved = None
+            if self._ecu() == "EDC16":
+                from . import edc16_blocks as _eb
+                moved = _eb.CAL_SIZE
+            self._hand_over(self._read_loader(result, name, moved=moved))
         elif op == "restore":
             self.stage.setText("Flash and EEPROM written.")
             self._flashed("flash + EEPROM")
@@ -3933,17 +4061,13 @@ class FlashDialog(QtWidgets.QDialog):
             self.stage.setText("Backup read complete.")
             self._finish_backup(flash_img, ee)
         elif op == "ee_read" and result is not None:
-            hook = getattr(self._window, "load_eeprom_read", None)
-            if hook is not None:
-                # into a project (the standalone flasher saves an .ovt)
-                self.stage.setText("EEPROM read complete.")
-                name = "ECU-EEPROM-%s" % datetime.datetime.now().strftime(
-                    "%Y%m%d-%H%M%S")
-                self._hand_over(self._with_took(hook, bytes(result), name))
-            else:
-                self.stage.setText("EEPROM read complete — opening in the "
-                                   "EEPROM editor.")
-                self._open_eeprom_editor(result)
+            # into a project (the main window's tab, or the standalone
+            # flasher's .ovt): both hosts provide load_eeprom_read
+            self.stage.setText("EEPROM read complete.")
+            name = "ECU-EEPROM-%s" % datetime.datetime.now().strftime(
+                "%Y%m%d-%H%M%S")
+            self._hand_over(self._with_took(self._window.load_eeprom_read,
+                                            bytes(result), name))
         elif op == "ee_write":
             self.stage.setText("EEPROM written and verified.")
             self._flashed("EEPROM")
@@ -3958,31 +4082,6 @@ class FlashDialog(QtWidgets.QDialog):
         name = "EDC15-backup-%s" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self._hand_over(self._with_took(self._window.load_backup, flash_img, ee,
                                         name=name))
-
-    def _open_eeprom_editor(self, data):
-        name = "ECU-EEPROM-%s (unsaved)" % datetime.datetime.now().strftime("%H%M%S")
-        from .. import gui_eeprom
-        if not gui_eeprom.layouts_for(bytes(data)):
-            # No module knows it: the read is still the user's -- save it as is.
-            from .. import recent as _recent
-            path, _f = QtWidgets.QFileDialog.getSaveFileName(
-                self, "Save the EEPROM read (%s)"
-                % _registry.missing_text("edc15", "the EEPROM editor"),
-                os.path.join(_recent.get_last_dir("eeprom"), name.split(" ")[0] + ".bin"),
-                "EEPROM images (*.bin);;All files (*)")
-            if path:
-                with open(path, "wb") as fh:
-                    fh.write(bytes(data))
-                _recent.set_last_dir(os.path.dirname(path), "eeprom")
-            self.accept()
-            return
-        parent = self.parentWidget()
-
-        def _edit():
-            dlg = gui_eeprom.open_editor(parent, data, name=name)
-            if dlg is not None:
-                dlg.exec()
-        self._hand_over(_edit)
 
     # ---- VDO cluster (K-line EEPROM) ----
     def _vdo_image(self):
@@ -4019,6 +4118,22 @@ class FlashDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(
                 self, "Cluster", "The VDO cluster is K-line only: choose the K-line "
                 "transport and a K-line cable or J2534 device.")
+            return
+        if op in _gui_vdo_mem.OPS:
+            opts = _gui_vdo_mem.prepare(self, op)
+            if opts is None:
+                return
+            self._op = op
+            self._save_settings()
+            self.bar.setValue(0)
+            self._busy(True)
+            self._worker = _Worker(op, VDO_ECU, port, self._speed(), transport="kline",
+                                   fast_init=False, vdo_mem=opts)
+            self._worker.stage.connect(self.stage.setText)
+            self._worker.percent.connect(self.bar.setValue)
+            self._worker.finished_ok.connect(lambda r: self._done(op, r))
+            self._worker.failed.connect(self._error)
+            self._worker.start()
             return
         if op not in ("read", "write"):
             QtWidgets.QMessageBox.warning(self, "Cluster",

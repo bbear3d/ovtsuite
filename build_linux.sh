@@ -405,8 +405,9 @@ exec /opt/$B_PKG/$B_EXE "\$@"
 EOF
 chmod 0755 "$PAY/usr/bin/$B_PKG"
 
-# A file goes through the "gui" verb (a bare path would be read as a CLI
-# subcommand, packaging/entry.py); "gui" with no file just opens the window.
+# ONE entry in the applications menu, as on macOS: it opens the tool picker
+# (ovtsuite --launcher; ovtsuite/gui_toolpicker.py) with the editor and each
+# tool -- OVT Diag, Flasher, Logger, Simulator, Sniffer, Converter -- as a tile.
 # StartupWMClass: on Wayland Qt's app_id is the executable name; lets the dock match the entry.
 cat > "$PAY/usr/share/applications/$B_PKG.desktop" <<EOF
 [Desktop Entry]
@@ -414,49 +415,32 @@ Type=Application
 Name=$B_APP_NAME
 GenericName=$B_APP_LONG
 Comment=$B_APP_DESC
-Exec=/opt/$B_PKG/$B_EXE gui %f
-MimeType=application/x-ovt-project;
+Exec=/opt/$B_PKG/$B_EXE --launcher
 Icon=$B_PKG
 Terminal=false
 Categories=Development;Utility;
-Keywords=ECU;TCU;EDC16;EDC15;ZF;6HP;J2534;OpenPort;
+Keywords=ECU;TCU;EDC16;EDC15;ZF;6HP;J2534;OpenPort;diagnostics;converter;
 StartupWMClass=$B_EXE
 EOF
 chmod 0644 "$PAY/usr/share/applications/$B_PKG.desktop"
 
-# OVT Converter on its own (definitions and binaries, no project open):
-# files dropped on it, or opened with it, are its sources.
-cat > "$PAY/usr/share/applications/$B_PKG-converter.desktop" <<EOF
+# What opens a project file (double-click, "Open with"): the editor itself, not
+# the picker, and not listed in the menu. A file goes through the "gui" verb (a
+# bare path would be read as a CLI subcommand, packaging/entry.py).
+cat > "$PAY/usr/share/applications/$B_PKG-editor.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=OVT Converter
-GenericName=ECU definition and binary converter
-Comment=Convert XDF, A2L, DAMOS, WinOLS, HEX and S-record files
-Exec=/opt/$B_PKG/$B_EXE --converter %F
-Icon=$B_PKG-converter
+Name=$B_APP_NAME
+Comment=Open a project or file in the editor
+Exec=/opt/$B_PKG/$B_EXE gui %f
+MimeType=application/x-ovt-project;
+Icon=$B_PKG
 Terminal=false
+NoDisplay=true
 Categories=Development;Utility;
-Keywords=XDF;A2L;DAMOS;WinOLS;KP;HEX;S-record;convert;
 StartupWMClass=$B_EXE
 EOF
-chmod 0644 "$PAY/usr/share/applications/$B_PKG-converter.desktop"
-
-# OVT Diag on its own (vehicle diagnostics: scan, faults, live data,
-# adaptation, coding -- docs/OVT_DIAG.md).
-cat > "$PAY/usr/share/applications/$B_PKG-diag.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=OVT Diag
-GenericName=VAG vehicle diagnostics
-Comment=Scan a VW-group car: identify its modules, read and clear faults, live data
-Exec=/opt/$B_PKG/$B_EXE --diag
-Icon=$B_PKG-diag
-Terminal=false
-Categories=Development;Utility;
-Keywords=diagnostics;VAG;KW1281;KWP2000;OBD;scan;faults;
-StartupWMClass=$B_EXE
-EOF
-chmod 0644 "$PAY/usr/share/applications/$B_PKG-diag.desktop"
+chmod 0644 "$PAY/usr/share/applications/$B_PKG-editor.desktop"
 
 # The .ovt project type: by extension, and by its content -- a ZIP whose first,
 # stored entry is "mimetype" holding application/x-ovt-project (byte 38 on;
@@ -818,8 +802,7 @@ cp -a "$PAY/." %{buildroot}/
 /opt/$B_PKG
 /usr/bin/$B_PKG
 /usr/share/applications/$B_PKG.desktop
-/usr/share/applications/$B_PKG-converter.desktop
-/usr/share/applications/$B_PKG-diag.desktop
+/usr/share/applications/$B_PKG-editor.desktop
 /usr/share/mime/packages/$B_PKG.xml
 /usr/lib/udev/rules.d/70-$B_PKG.rules
 %doc /usr/share/doc/$B_PKG

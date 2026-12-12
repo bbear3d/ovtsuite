@@ -3,7 +3,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""The form a Feature switches hook can ask the window for (``FS_FORM``).
+"""The form a Function switches hook can ask the window for (``FS_FORM``).
 
 A table hook whose setting is several numbers the user types -- the gear
 ratios of a gearbox -- describes them as a spec and the window shows them

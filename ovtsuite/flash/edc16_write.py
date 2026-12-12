@@ -6,9 +6,9 @@
 """EDC16 block write: boot, program, MPC and calibration, over K-line or CAN.
 
 The blocks are those of :mod:`.edc16_blocks`; each of their write spans is one
-ordinary programming cycle, the one ODIS runs: RequestDownload (0x34) -> erase
+ordinary programming cycle, the one the vendor tool runs: RequestDownload (0x34) -> erase
 (0x31 C4) -> one continuous TransferData (0x36) -> transferExit (0x37) ->
-checksum (0x31 C5). Blocks run in the ODIS order (boot -> program -> MPC ->
+checksum (0x31 C5). Blocks run in the vendor tool's order (boot -> program -> MPC ->
 calibration) in one programming session.
 
 ``arm=False`` is a dry run: the session is opened and each RequestDownload
@@ -67,14 +67,14 @@ def _family_extent(image):
 def program_extent(image, declared_end=None) -> int:
     """End (exclusive) of the program data to write from this source.
 
-    ODIS writes the block's declared data length: 0x40000-0x9FFFF for a P350U8,
+    the vendor tool writes the block's declared data length: 0x40000-0x9FFFF for a P350U8,
     0x40000-0x17FFFF for a P475 (whose .sgo section declares 0x140000). So the
     container's declared end is used when there is one; otherwise the image is
     scanned to its last non-0xFF byte, rounded up to 0x10000. Never less than
-    the ODIS extent, never past the program descriptor.
+    the vendor tool's extent, never past the program descriptor.
 
     Real data in 0xA0000-0xBFFFF (a P350U8 stock image has some) is ignored
-    unless data also exists at or above 0xC0000: ODIS never writes it and the
+    unless data also exists at or above 0xC0000: the vendor tool never writes it and the
     ECU's 0x31 C5 does not verify it, so a write reaching it fails at the
     check. The dataset project code, when the image carries one, is a second
     check: ``edc16_blocks.PROGRAM_EXTENT_BY_PROJECT`` (P350 and the P475U8
@@ -189,6 +189,11 @@ def write_blocks(fl, image, mpc_image=None, *, blocks=("program",), arm=False,
     chosen = B.ordered(blocks)
     if not chosen:
         raise ValueError("no EDC16 block selected to write")
+    lacking = B.missing_with_boot(blocks)
+    if lacking:
+        raise ValueError(
+            "The boot block cannot be written without %s: erasing the boot also "
+            "erases them." % " and ".join(B.get(k).label.lower() for k in lacking))
     mpc_image = B.pad_mpc(mpc_image)            # 0x80000.. padded to 0x81000
     if B.MPC in chosen and (mpc_image is None or len(mpc_image) < B.MPC_IMAGE_SIZE):
         raise ValueError(
@@ -196,6 +201,9 @@ def write_blocks(fl, image, mpc_image=None, *, blocks=("program",), arm=False,
             "the one given is %s" % (B.MPC_IMAGE_MIN,
                                      "missing" if mpc_image is None
                                      else "0x%X bytes" % len(mpc_image)))
+    if B.MPC in chosen and not B.has_data(B.MPC, mpc_image):
+        raise ValueError("The internal-flash image holds no data (it is blank), "
+                         "so it is not written over the ECU's.")
     if fast_init_prime == "auto":
         fast_init_prime = fast_prime_from_image(image)
     pre_verify = bool(pre_verify) and not force_full

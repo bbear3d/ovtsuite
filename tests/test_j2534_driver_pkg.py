@@ -129,7 +129,8 @@ def test_the_one_add_on_also_binds_the_scanmatik_sm2():
     # a failed binding puts the device back in the class it was in (Ports for an OpenPort on the
     # serial driver, Tactrix's own class, none for an SM2) -- never a hard-coded one
     assert "string restoreClass" in ps and "[OpDrv]::Bind($d.Id, $WinUsbInf, $d.Class)" in ps
-    assert len(re.findall(r'^Name: "\{group\}', iss, re.M)) == 1
+    # one management entry (the J2534 DLL's register / deregister entries are separate)
+    assert len(re.findall(r'^Name: "\{group\}\\J2534 USB driver"', iss, re.M)) == 1
     assert "SM2" in iss
     # the wizard leaves a Tactrix-owned OpenPort alone but still offers to bind an SM2
     assert "VID_0403" in iss and "TactrixCable" in iss
@@ -167,7 +168,7 @@ def test_override_and_restore_of_the_makers_drivers_is_recorded_and_checked():
     assert ps.count("/delete-driver") == 1
     assert ps.index('Provider\\s*=\\s*"?libwdi') < ps.index("/delete-driver")
     # actions can be limited to one kind of device or one device
-    assert "[ValidateSet('all', 'openport', 'sm2')][string]$Only" in ps and "[string]$Id" in ps
+    assert "[ValidateSet('all', 'openport', 'sm2', 'bdm100')][string]$Only" in ps and "[string]$Id" in ps
     assert ps.count("Select-Targets") >= 4
     # the installer has the opt-in, passes -Replace, and removes the record on uninstall
     assert "ReplaceBox" in iss and "'-Replace'" in iss
@@ -224,3 +225,35 @@ def test_the_scanmatik_j2534_entry_is_never_set_aside_and_an_old_removal_is_repa
     entry = ps.split("# ---- entry", 1)[1]
     assert re.search(r"Repair-MakerRegistration\s+Show-Window", entry)
     assert "if (Test-Admin) { Repair-MakerRegistration }" in entry
+
+
+def test_the_add_on_ships_and_registers_the_j2534_dll_for_other_programs():
+    """The add-on is where OVT-Suite's own J2534 DLL ships (the full and the base installer
+    leave it out unless built with /DBundleUsbDriver): the files, an opt-in task that
+    registers them, Start menu entries for later, and deregistration on uninstall."""
+    iss = _read("packaging", "j2534_driver_installer.iss")
+    assert r'Source: "{#SourceDir}\native\*"; DestDir: "{app}"' in iss
+    assert "skipifsourcedoesntexist" in iss
+    # a release build (signed, or /DRequireJ2534) refuses to ship without the four files
+    assert "defined(SignTool) || defined(RequireJ2534)" in iss and "#error" in iss
+    for f in ("ovtj2534_x86.dll", "ovtj2534_x64.dll", "ovtj2534cfg_x86.exe", "ovtj2534cfg_x64.exe"):
+        assert f in iss, f
+    assert re.search(r'Name: "j2534reg";.*?Flags: unchecked', iss, re.S)
+    assert "WizardIsTaskSelected('j2534reg')" in iss and "'register'" in iss
+    assert "Register J2534 drivers (OpenPort and SM2)" in iss and "Deregister J2534 drivers" in iss
+    assert "CurUninstallStepChanged" in iss and "'unregister'" in iss
+    assert "PassThruSupport.04.04" in iss and "HKLM32" in iss and "HKLM64" in iss
+    assert r'Type: files; Name: "{app}\ovtj2534_*"' in iss
+
+
+def test_build_ps1_builds_the_add_on_alone_without_the_app():
+    """-Installers j2534-driver on its own builds the native DLLs and the add-on only (no
+    Python, freeze or modules), and both ways of building it require the four native files."""
+    build = _read("build.ps1")
+    fast = build.index("$Installers[0] -eq 'j2534-driver'")
+    assert fast < build.index("# 1. Locate Python")
+    body = build[fast:build.index("exit 0", fast)]
+    assert "Build-NativeJ2534" in body and "j2534_driver_installer.iss" in body
+    assert "'/DRequireJ2534'" in body and "/DSignTool=ovtsign" in body
+    assert build.count("'/DRequireJ2534'") == 2          # the fast path and the normal job
+    assert build.count("function Build-NativeJ2534") == 1

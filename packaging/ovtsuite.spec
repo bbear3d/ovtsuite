@@ -88,6 +88,13 @@ for _d, _dirs, _files in os.walk(PKG_DIR / "diag" / "data"):
     _rel = os.path.relpath(_d, PKG_DIR)
     datas += [(os.path.join(_d, f), os.path.join(PKG, _rel)) for f in _files]
 
+# The WinUSB binding script (Windows): the flasher's "Install driver..." button for a
+# BDM-100 runs it (ovtsuite/flash/bdm100_devices.py driver_script). Only the file is
+# shipped -- nothing runs it at install time; the user presses the button, and Windows
+# asks for administrator rights then.
+if sys.platform == "win32":
+    datas += [(str(ROOT / "packaging" / "j2534_driver" / "j2534_driver.ps1"), "drivers")]
+
 # The 32-bit J2534 bridge as plain source files (bridge/), so that when
 # build.ps1 could not freeze j2534bridge32.exe the app can still run the
 # bridge under a 32-bit Python found on the user's machine ('py -3-32').

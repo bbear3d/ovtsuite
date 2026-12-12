@@ -150,16 +150,18 @@ class StandaloneFlashHost:
         return self.load_from_image(data, name, took=took)
 
     # -- what the dialog hands back -------------------------------------------
-    def load_from_image(self, data, name, parent=None, eeprom=None, took=None):
+    def load_from_image(self, data, name, parent=None, eeprom=None, took=None, moved=None):
         """A finished read. There is no tab to open it in, so ask where to
         put it: an .ovt project by default (the read is its original), or the
-        raw image as read. Returns True when it was saved."""
+        raw image as read. Returns True when it was saved. ``moved``: bytes
+        the read moved, when only part of the image was read."""
         from .. import read_export as _rx
         from .. import gui_readtarget as _rt
         return bool(_rx.ask_save_read(
             parent, data, name, eeprom=eeprom,
             source=_rt.with_timing({"tool": "OVT Flasher"},
-                                   _rt.read_size(data) + len(eeprom or b""),
+                                   moved if moved is not None
+                                   else _rt.read_size(data) + len(eeprom or b""),
                                    took)))
 
     def load_backup(self, flash, eeprom, path=None, name=None, took=None):

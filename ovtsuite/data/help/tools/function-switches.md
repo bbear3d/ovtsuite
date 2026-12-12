@@ -1,11 +1,11 @@
 ---
-title: Feature switches
+title: Function switches
 order: 37
 context: FeatureSwitchDialog
 ---
-# Feature switches
+# Function switches
 
-**Tools > Feature switches...** turns functions of an EDC15 or EDC16 engine
+**Tools > Function switches...** turns functions of an EDC15 or EDC16 engine
 ECU on and off: cruise control, the A/C type, EGR, the particulate filter,
 the wideband O2 sensor, the smoke limiter's air-mass or boost-pressure input, the
 gearbox type and more. A function is usually several calibration values that
@@ -27,11 +27,11 @@ only: those change just the coolant correction, and **Off** needs the
 switch. A file of another kind (a gearbox, a cluster) does not offer the
 window.
 
-![Feature switches on an EDC16 file: the functions it offers, and the values cruise control is made of](../images/tools-feature-switches.png)
+![Function switches on an EDC16 file: the functions it offers, and the values cruise control is made of](../images/tools-function-switches.png)
 
 ## Change a function
 
-1. Open the file and choose **Tools > Feature switches...**.
+1. Open the file and choose **Tools > Function switches...**.
 2. Pick the function on the left. The right side says what it does and what
    the file holds **now**: a setting's name when every value matches it,
    **partly** a setting when only some do (a tune that changed one switch of

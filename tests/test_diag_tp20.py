@@ -369,3 +369,25 @@ def test_learned_addresses_land_in_the_local_pack(tmp_path, monkeypatch):
     import types
     from ovtsuite.diag.session import ModuleSession as _MS
     assert _MS.kline_bauds(types.SimpleNamespace(module=row17)) == [4800, 10400, 9600]
+
+
+def test_a_diag_tp20_session_sends_its_own_channel_test():
+    """The channel test (A3) is the tester's too, not only answered: a picky module that hears none
+    for a while drops the channel. It rides out with the next request, so the idle tester-present carries it."""
+    ch, _ecus = _c6_bus()
+    res = _resolver()
+    bus = L.Bus.from_channel(ch)
+    row = res.module_address("01", "C6")
+    sess = ModuleSession(bus.link_for(row), row, res, generation="C6")
+    sess.connect()
+    tp = sess.link.k.tp
+    assert tp.params.tester_keepalive_ms == L.TP20_TESTER_KEEPALIVE_MS == 550.0
+    tp._last_tester_test = 0.0
+    sess.keepalive()                                  # the 3E the worker sends while idle
+    assert tp._last_tester_test > 0.0
+    before = tp._last_tester_test
+    sess.keepalive()                                  # not again within the interval
+    assert tp._last_tester_test == before
+    assert sess.read_group(1)                         # and the session is in step
+    sess.close()
+    bus.close()

@@ -12,6 +12,7 @@
 #   0403:fa24 fa3f
 #               Ross-Tech HEX-USB / HEX-CAN and the VasyaDiagnost/Car2diag clone, the
 #               non-standard PIDs in flash/ftdi.py KNOWN_NONSTANDARD
+#   0311:1967   BDM-100 background-debug cable (ovtsuite/flash/bdm100.py VID/PID) - direct USB
 #   20a2:0001   Drew Technologies / SM2 Pro (ovtsuite/flash/sm2usb.py VID/PID) - direct USB
 #   tty nodes of ANY FTDI (0403) or WCH (1a86: CH340/CH341/CH9102) adapter -- the pyserial
 #               K-line route opens /dev/ttyUSB* whatever the PID (flash/diag.py CH34X_VID)
@@ -27,6 +28,10 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0403", ATTR{idPro
 
 # SM2 Pro - direct USB (libusb) route
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="20a2", ATTR{idProduct}=="0001", TAG+="uaccess"
+
+# BDM-100 (an FTDI-style bridge with its own ids) - direct USB (libusb) route. The app takes the
+# interface from the kernel's serial driver while it runs, so no tty is needed.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0311", ATTR{idProduct}=="1967", MODE="0660", TAG+="uaccess"
 
 # FTDI and WCH CH34x K-line cables as /dev/ttyUSB* - serial (pyserial) route
 SUBSYSTEM=="tty", ATTRS{idVendor}=="0403|1a86", TAG+="uaccess"

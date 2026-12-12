@@ -124,6 +124,10 @@ ignition off and on instead. The version written is marked in the project as
 last flashed.
 **Force full write** does not apply and is hidden.
 
+**Advanced** adds read-only tools for the cluster's own memory and for the
+display controller's mask ROM and RAM, including the upper bank of a 128 KB
+chip — see [Advanced and diagnostic tools](advanced.md#vdo-cluster-k-line).
+
 ## ABS
 
 **ABS** is the C6 A6 Bosch ESP8 ABS/ESP unit (4F0910517xx), over **CAN**

@@ -212,7 +212,8 @@ class CompareView(QtCore.QObject):
                     pr.aligned.discard(i)       # its axis cannot be read along
             if got is None:
                 # its own points; the rows past its last are not there
-                own = GE.align_values(t.pedal, vals, t.cols, t.pedal, t.is_off, cols)                     or [None] * (t.rows * s.cols)
+                own = GE.align_values(t.pedal, vals, t.cols, t.pedal, t.is_off, cols) \
+                    or [None] * (t.rows * s.cols)
                 n = s.rows * s.cols
                 got = (own + [None] * n)[:n]
             self._vals_aligned[key] = got

@@ -93,6 +93,20 @@ SPECS: Dict[str, Dict[str, Dict[int, Optional[Tuple[int, int]]]]] = {
 ENGINE_GROUPS = {"ahf": "AGR, AHF, ALH, ASV", "agp": "AGP, AQM"}
 
 
+#: part-number prefixes of the distributor-pump ECUs the layout was read from
+VE_PARTS = ("038906012", "028906021")
+
+
+def layout_for(part: Optional[str], platform: Optional[str] = None) -> Optional[str]:
+    """The layout of block 0 for an ECU's part number, or None when it is not
+    one of the distributor-pump ECUs this table was read from (a unit-injector
+    EDC15 puts other values in the same ten bytes)."""
+    p = (part or "").upper().replace(" ", "")
+    if platform and platform.lower() != "edc15":
+        return None
+    return "edc15vm" if p.startswith(VE_PARTS) else None
+
+
 def fields(layout: str) -> Tuple[Field, ...]:
     try:
         return LAYOUTS[layout]
@@ -146,4 +160,4 @@ def value_band(engines: str, condition: str, field_no: int,
 
 
 __all__ = ["Field", "VE_FIELDS", "LAYOUTS", "SPECS", "ENGINE_GROUPS", "decode",
-           "check", "spec_text", "value_band", "fields", "fmt"]
+           "check", "spec_text", "value_band", "fields", "fmt", "layout_for", "VE_PARTS"]

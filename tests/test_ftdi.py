@@ -285,3 +285,16 @@ def test_hex_usb_is_recognised_and_capped_below_high(monkeypatch):
     monkeypatch.setattr(list_ports, "comports", lambda: [P("COM2", 0xFA24), P("COM3", 0x6001)])
     assert ftdi.is_hex_usb("COM2") and not ftdi.is_hex_usb("COM3")
     assert not gui_flash.cable_allows_high("COM2")
+
+
+def test_every_pyftdi_listing_and_open_drops_its_stale_usb_scan():
+    # pyftdi keeps the first USB scan for the life of the process, so a cable
+    # plugged in after the app started never appeared, Refresh included.
+    usbtools = pytest.importorskip("pyftdi.usbtools")
+    UsbTools = usbtools.UsbTools
+    UsbTools.UsbDevices[(0x0403, 0x6001)] = {"stale"}
+    try:
+        assert F._pyftdi() is not None              # what list/open/HEX open call first
+        assert (0x0403, 0x6001) not in UsbTools.UsbDevices
+    finally:
+        UsbTools.UsbDevices.pop((0x0403, 0x6001), None)

@@ -269,6 +269,13 @@ def internal_flash(chunks) -> bytes:
     return mpc.decode_auto(raw)
 
 
+def config_block(chunks) -> bytes:
+    """The internal flash's configuration row (512 bytes) from chunk 1's tail:
+    blank when the chunk carries only the 0x80000 of flash."""
+    from . import mpc
+    return mpc.config_block(internal_flash(chunks))
+
+
 def internal_flash_mpc(chunks, trailer: bytes = b"") -> bytes:
     """Chunk 1 in compressed **.mpc** form (XOR-0xD9/zlib) -- the same
     byte layout a standalone .mpc export/import uses. If this container's

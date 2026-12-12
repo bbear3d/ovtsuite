@@ -25,6 +25,8 @@ from ctypes import (POINTER, Structure, byref, c_char, c_char_p, c_ubyte, c_uint
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
+from .. import branding
+
 # protocol ids
 J1850VPW, J1850PWM, ISO9141, ISO14230, CAN, ISO15765 = 1, 2, 3, 4, 5, 6
 PROTOCOL_NAMES = {1: "J1850VPW", 2: "J1850PWM", 3: "ISO9141", 4: "ISO14230",
@@ -347,7 +349,7 @@ def kline_xfer(ch, data: Optional[bytes], write_timeout_ms: int, timeout_ms: int
 #: Vendor string of the J2534 DLL OVT-Suite itself registers (tools/j2534drv/config.c) for
 #: *other* programs. This app drives the same cable directly (openport / SM2 over libusb),
 #: so its own pickers never offer that DLL.
-OWN_VENDOR = "OVT-Suite"
+OWN_VENDOR = branding.APP_NAME
 
 
 def _presence(vendor: str, name: str) -> Optional[bool]:
@@ -735,10 +737,17 @@ def find_bridge_runner() -> Optional[List[str]]:
 def open_device(dev: Device) -> "PassThru":
     """Open a registered device in-process when the bitness matches, else
     through the 32-bit bridge."""
+    opened = None
     if dev.loadable:
-        return PassThru(dev.dll)
-    if dev.bits == 32 and find_bridge_runner():
-        return BridgePassThru(dev.dll)
+        opened = PassThru(dev.dll)
+    elif dev.bits == 32 and find_bridge_runner():
+        opened = BridgePassThru(dev.dll)
+    if opened is not None:
+        # which product this is: a vendor DLL's device looks the same either
+        # way (a PassThru or a BridgePassThru), and a few cables need their
+        # own treatment (kline_j2534.is_openport)
+        opened.product = "%s %s" % (dev.vendor, dev.name)
+        return opened
     raise J2534Error("%s is a %d-bit DLL; this Python is %d-bit and no 32-bit bridge is available "
                      "(install a 32-bit Python so 'py -3-32' works, or build j2534bridge32.exe)"
                      % (dev.name, dev.bits, 64 if sys.maxsize > 2 ** 32 else 32))

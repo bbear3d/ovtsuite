@@ -29,6 +29,7 @@ from .appsettings import settings as _settings
 # it is installed (ovtsuite.speedview dispatches).
 from . import speedview as _view6
 from . import compare_delta as _cdelta
+from . import units as _units
 from . import gui_cellmarks as _cm
 from . import platforms as _platforms
 from .modules import registry as _registry
@@ -418,7 +419,7 @@ def _entity_tooltip(e) -> str:
               else html.escape(main or e.name),
               "<code>%s</code> &mdash; %s%s %s"
               % (html.escape(e.name), kind, shape,
-                 html.escape(e.units or ""))]
+                 html.escape(_units.label(e.units or "")))]
     if getattr(e, "selector", "") and getattr(e, "set_index", ""):
         lines.append("<span style='color:#888'>Set member #%s, picked by "
                      "<code>%s</code>%s</span>"
@@ -433,7 +434,7 @@ def _entity_tooltip(e) -> str:
                       ("Y", getattr(e, "y", None))):
         if axis is None or not getattr(axis, "count", 0):
             continue
-        u = (axis.units or "").strip()
+        u = _units.label((axis.units or "").strip())
         desc = axes.get(tag, "")
         bits = ["%d pts" % axis.count]
         if u:
@@ -823,6 +824,12 @@ if HAVE_QT:
             # touched by looking at it.
             self.zmode = "raw"
             self.vehicle = None
+            # Units chosen in Tools > Options > Units (ovtsuite.units): Z and
+            # each axis shown, and typed in, as ``stored * scale + offset``.
+            # The values held here stay in the definition's unit, like the
+            # ZF factor above; set by set_entity.
+            self._zu = self._xu = self._yu = None
+            self._udec = 3
             self._zheads = None
             self._rheads = None
             self._cx: List[float] = []         # comparison block's X band
@@ -996,6 +1003,7 @@ if HAVE_QT:
             self._sync_compare()
             self._dec = _entity_decimals(e) if e else 3
             self._cmp_dec = _entity_decimals(compare) if compare else self._dec
+            self._set_units(e)
             self._zheads = ((getattr(e, "col_labels", None) or
                              _view6.column_headers(e)) if e else None)
             # per-column explanations (ZF lock-up thresholds: ovtsuite.lockup)
@@ -1045,10 +1053,61 @@ if HAVE_QT:
             self.endResetModel()
 
         def _zf(self, col: int) -> float:
-            """Scale from stored units to the current display mode."""
-            if self.zmode == "raw" or not self.entity:
+            """Scale from stored units to the current display mode (and the
+            unit chosen for Z, which also has an offset: :meth:`_zo`)."""
+            if not self.entity:
+                return 1.0
+            u = self._zunit()
+            if u is not None:
+                return u.scale
+            if self.zmode == "raw":
                 return 1.0
             return _view6.z_factor(self.entity, col, self.zmode, self.vehicle)
+
+        def _set_units(self, e) -> None:
+            """The display units of ``e``'s Z and axes (ovtsuite.units)."""
+            self._zu = self._xu = self._yu = None
+            if e is None:
+                return
+            if not (getattr(e, "options", None) or getattr(e, "text_kind", "")):
+                self._zu = _units.conv_for(getattr(e, "units", "") or "")
+            for ax, attr in ((getattr(e, "x", None), "_xu"),
+                             (getattr(e, "y", None), "_yu")):
+                if ax is not None and not getattr(ax, "labels", None):
+                    setattr(self, attr,
+                            _units.conv_for(getattr(ax, "units", "") or ""))
+            if self._zu is not None:
+                step = abs(getattr(getattr(e, "eq", None), "factor", 0) or 0)
+                self._udec = max(1, _units.decimals(step * self._zu.scale))
+
+        def _zunit(self):
+            """Z's unit conversion, unless a ZF speed view converts Z."""
+            if self._zu is None or _view6.is_converted(self.zmode):
+                return None
+            return self._zu
+
+        def _zo(self) -> float:
+            """The offset of Z's display unit (degF), with :meth:`_zf`."""
+            u = self._zunit()
+            return u.offset if u is not None else 0.0
+
+        def z_shown(self, v, col: int):
+            """A stored Z value as shown (no "off" handling)."""
+            return v * (self._zf(col) or 1.0) + self._zo()
+
+        def z_stored(self, x, col: int):
+            """A Z value typed as shown, in stored units."""
+            f = self._zf(col)
+            return (x - self._zo()) / f if f else x
+
+        def ax_shown(self, k: str, v):
+            """A breakpoint of axis ``k`` ("x"/"y") as shown."""
+            u = self._xu if k[-1] == "x" else self._yu
+            return v if u is None else u.shown(v)
+
+        def ax_stored(self, k: str, x):
+            u = self._xu if k[-1] == "x" else self._yu
+            return x if u is None else u.stored(x)
 
         def _off(self, v) -> bool:
             """``v`` is the map's stored "off" marker (8HP 10000, 6HP TCC
@@ -1070,6 +1129,8 @@ if HAVE_QT:
             """A stored Z value as the current view shows it."""
             if self._off(v):
                 return _view6.OFF_TEXT
+            if self._zunit() is not None:
+                return _fmt(v * f + self._zo(), self._udec)
             return _fmt(v * f, dec if f == 1.0 else 1)
 
         def _diff_count(self) -> int:
@@ -1157,11 +1218,14 @@ if HAVE_QT:
                     or self._off(v) or self._off(pv)):
                 return None
             differs = abs(v - pv) > 1e-6
-            d = _cdelta.delta(mode, pv * f, v * f)
+            o = 0.0 if hexed else self._zo()
+            d = _cdelta.delta(mode, pv * f + o, v * f + o)
             if role in _R_TEXT:
                 if hexed:
                     return _cdelta.hex_text(mode, d, differs, blank)
                 dec = max(self._dec, self._cmp_dec) if f == 1.0 else 1
+                if not hexed and self._zunit() is not None:
+                    dec = self._udec
                 return _cdelta.text(mode, d, differs, dec, blank)
             if role == _R_TIP and hexed:
                 return "primary: %02X\n%s: %02X" % (
@@ -1491,7 +1555,7 @@ if HAVE_QT:
                 if a >= len(vals):
                     return None
                 if role in _R_TEXT:
-                    return _fmt(vals[a], 3)
+                    return _fmt(self.ax_shown(k, vals[a]), 3)
                 differs = (k[-1], a) in self._ax_diff
                 if role == _R_TIP:
                     # a changed breakpoint says what it was on each side --
@@ -1501,7 +1565,8 @@ if HAVE_QT:
                     if ab is None:
                         return None
                     return "primary: %s\n%s: %s" % (
-                        _fmt(ab[0], 3), self.other_label, _fmt(ab[1], 3))
+                        _fmt(self.ax_shown(k, ab[0]), 3), self.other_label,
+                        _fmt(self.ax_shown(k, ab[1]), 3))
                 # explicit bg AND fg so the band reads the same in light/dark;
                 # a breakpoint the other side does not share is marked like a
                 # differing cell
@@ -1611,6 +1676,7 @@ if HAVE_QT:
                     val = float(text.strip())       # breakpoints are numbers
                 except (TypeError, ValueError):
                     return False
+                val = self.ax_stored(k, val)        # typed in the shown unit
             if k == "x":
                 self._edit_axis(self.entity.x, a, val)
                 self._x = self.entity.x_values()
@@ -1634,8 +1700,7 @@ if HAVE_QT:
                 except (TypeError, ValueError):
                     return False
                 # typed in whatever mode is on screen -> stored units
-                f = self._zf(b)
-                cells = [(a, b, val / f if f else val)]
+                cells = [(a, b, self.z_stored(val, b))]
             if not cells:
                 return False
             if not self._edit_cells(cells):
@@ -1726,13 +1791,19 @@ if HAVE_QT:
                 if op != "set" and self._off(old):
                     continue        # "off" is no speed to add to or scale
                 f = self._zf(c) or 1.0
-                shown = value / f if op in ("set", "add", "sub") else value
+                o = self._zo()
+                shown = value / f if op in ("add", "sub") else value
                 if op == "set":
-                    nv = shown
+                    nv = self.z_stored(value, c)
                 elif op == "add":
                     nv = old + shown
                 elif op == "sub":
                     nv = old - shown
+                elif op in ("mul", "div") and o:
+                    # a unit with an offset (degF) scales what is shown
+                    x = old * f + o
+                    x = x * value if op == "mul" else (x / value if value else x)
+                    nv = (x - o) / f
                 elif op == "mul":
                     nv = old * value
                 elif op == "div":
@@ -1829,13 +1900,14 @@ if HAVE_QT:
                         # the same factor -- otherwise copying a column and
                         # pasting it one across, in the view a tuner actually
                         # works in, wrote a number 4x too big.
-                        f = self._zf(b)
-                        zcells.append((a, b, val / f if f else val))
+                        zcells.append((a, b, self.z_stored(val, b)))
                     elif k == "x":
-                        self._edit_axis(self.entity.x, a, val)
+                        self._edit_axis(self.entity.x, a,
+                                        self.ax_stored("x", val))
                         naxis += 1
                     elif k == "y":
-                        self._edit_axis(self.entity.y, a, val)
+                        self._edit_axis(self.entity.y, a,
+                                        self.ax_stored("y", val))
                         naxis += 1
             if zcells and not self._edit_cells(zcells):
                 zcells = []                 # blocked: nothing was written
@@ -3494,7 +3566,7 @@ if HAVE_QT:
             self._v = QtWidgets.QVBoxLayout(self)
             if self._isvdo:
                 self.setWindowTitle("Speed & distance (cluster)")
-                self.resize(560, 560)
+                self.resize(560, 560)           # (fitted once built: _fit_vdo)
                 self._build_vdo()
             elif self._is15:
                 self.resize(620, 560)
@@ -3509,6 +3581,50 @@ if HAVE_QT:
             btns.addWidget(close)
             self._v.addLayout(btns)
             self._reload()
+            if self._isvdo:
+                self._fit_vdo()
+
+        def _fit_vdo(self):
+            """The cluster dialog's size: the width it always had and the
+            height its wrapped text and both groups need, for every method
+            of step 1 (they differ in height), within the screen -- not a
+            fixed number that the text outgrows."""
+            w = 560
+            at = self.vdo_mode.currentIndex()
+            need = 0
+            for i in range(self.vdo_mode.count()):
+                self.vdo_mode.setCurrentIndex(i)
+                self._v.activate()
+                need = max(need, self._v.totalHeightForWidth(w)
+                           if self._v.hasHeightForWidth()
+                           else self._v.sizeHint().height())
+            self.vdo_mode.setCurrentIndex(at)
+            scr = QtGui.QGuiApplication.primaryScreen()
+            avail = scr.availableGeometry() if scr else QtCore.QRect(0, 0, 1280, 720)
+            cap = int(avail.height() * 0.9)
+            self.resize(min(max(w, self.minimumSizeHint().width()), avail.width() - 40),
+                        min(need + 6, cap))
+            if need + 6 > cap:
+                self._scroll_vdo()
+
+        def _scroll_vdo(self):
+            """A screen too short for both groups: everything but the Close
+            row scrolls, so no button is out of reach."""
+            body = QtWidgets.QWidget()
+            bl = QtWidgets.QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 0, 0)
+            for _ in range(self._v.count() - 1):
+                it = self._v.takeAt(0)
+                if it.widget() is not None:
+                    bl.addWidget(it.widget())
+                elif it.layout() is not None:
+                    bl.addLayout(it.layout())
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            scroll.setWidget(body)
+            self._vdo_scroll = scroll
+            self._v.insertWidget(0, scroll, 1)
 
         def _reload(self):
             (self._reload_vdo if self._isvdo else
@@ -3984,25 +4100,34 @@ if HAVE_QT:
         # ======================= VDO cluster =======================
         def _build_vdo(self):
             v = self._v
-            v.addWidget(self._desc(
+            intro = self._desc(
                 "<b>Instrument cluster</b> &mdash; the <b>K-value</b> (impulses "
-                "per km) sets both the speedometer and the odometer. The "
-                "<b>speedometer needle map</b> sets only the needle. Every "
-                "change is undoable (Ctrl+Z); the gauge checksum is fixed on "
-                "save."))
+                "per km) sets both the odometer and the speedometer, so "
+                "<b>calibrate the odometer first</b> with it. The "
+                "<b>speedometer needle map</b> then takes out what is left of "
+                "the speedometer's own error (many read high from the "
+                "factory) and leaves the odometer alone. Every change is "
+                "undoable (Ctrl+Z); the gauge checksum is fixed on save.")
+            # (a wrapped label with the stock Minimum policy is given the
+            # height of its un-wrapped hint, a blank band round the text)
+            intro.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                                QtWidgets.QSizePolicy.Policy.Preferred)
+            v.addWidget(intro)
             self.vdo_state = QtWidgets.QLabel()
             self.vdo_state.setWordWrap(True)
+            self.vdo_state.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                                         QtWidgets.QSizePolicy.Policy.Preferred)
             self.vdo_state.setTextFormat(QtCore.Qt.RichText)
             v.addWidget(self.vdo_state)
 
-            box = QtWidgets.QGroupBox("Set the K-value (speedometer and odometer)")
+            box = QtWidgets.QGroupBox("1. Odometer: set the K-value "
+                                      "(the speedometer moves with it)")
             gv = QtWidgets.QVBoxLayout(box)
             mrow = QtWidgets.QHBoxLayout()
             mrow.addWidget(QtWidgets.QLabel("From:"))
             self.vdo_mode = QtWidgets.QComboBox()
             self.vdo_mode.addItem("Tyre size and sender pulses", "tyre")
             self.vdo_mode.addItem("Tyre size change", "change")
-            self.vdo_mode.addItem("Displayed vs actual speed", "speed")
             self.vdo_mode.addItem("Odometer vs actual distance", "dist")
             self.vdo_mode.currentIndexChanged.connect(self._vdo_mode_changed)
             mrow.addWidget(self.vdo_mode, 1)
@@ -4042,8 +4167,8 @@ if HAVE_QT:
                 sp.setRange(0.1, 100000.0)
                 sp.setDecimals(1)
                 sp.setValue(100.0)
-            self.vdo_shown_lbl = QtWidgets.QLabel("Displayed:")
-            self.vdo_actual_lbl = QtWidgets.QLabel("Actual (GPS):")
+            self.vdo_shown_lbl = QtWidgets.QLabel("Odometer:")
+            self.vdo_actual_lbl = QtWidgets.QLabel("Actual distance:")
             self.vdo_w_meas = _row(self.vdo_shown_lbl, self.vdo_shown,
                                    self.vdo_actual_lbl, self.vdo_actual,
                                    "(same units)")
@@ -4053,6 +4178,9 @@ if HAVE_QT:
                 w.valueChanged.connect(self._vdo_recalc)
             self.vdo_result = QtWidgets.QLabel()
             self.vdo_result.setWordWrap(True)
+            # a result that wraps to a second line must not move the buttons
+            self.vdo_result.setMinimumHeight(
+                self.vdo_result.fontMetrics().lineSpacing() * 2 + 2)
             gv.addWidget(self.vdo_result)
             ab = QtWidgets.QHBoxLayout()
             ab.addStretch(1)
@@ -4062,9 +4190,14 @@ if HAVE_QT:
             gv.addLayout(ab)
             v.addWidget(box)
 
-            nb = QtWidgets.QGroupBox("Correct the speedometer needle only "
+            nb = QtWidgets.QGroupBox("2. Speedometer: correct what is left "
                                      "(odometer unchanged)")
             nv = QtWidgets.QVBoxLayout(nb)
+            hint = QtWidgets.QLabel(
+                "Do this after step 1, with the speed measured after the "
+                "K-value is right: a K-value change moves the speedometer too.")
+            hint.setWordWrap(True)
+            nv.addWidget(hint)
             nrow = QtWidgets.QHBoxLayout()
             self.vdo_n_shown = QtWidgets.QDoubleSpinBox()
             self.vdo_n_actual = QtWidgets.QDoubleSpinBox()
@@ -4084,6 +4217,8 @@ if HAVE_QT:
             nv.addLayout(nrow)
             self.vdo_n_result = QtWidgets.QLabel()
             self.vdo_n_result.setWordWrap(True)
+            self.vdo_n_result.setMinimumHeight(
+                self.vdo_n_result.fontMetrics().lineSpacing() * 2 + 2)
             nv.addWidget(self.vdo_n_result)
             v.addWidget(nb)
             self._vdo_mode_changed()
@@ -4092,10 +4227,7 @@ if HAVE_QT:
             mode = self.vdo_mode.currentData()
             self.vdo_w_tyre.setVisible(mode == "tyre")
             self.vdo_w_change.setVisible(mode == "change")
-            self.vdo_w_meas.setVisible(mode in ("speed", "dist"))
-            dist = mode == "dist"
-            self.vdo_shown_lbl.setText("Odometer:" if dist else "Displayed:")
-            self.vdo_actual_lbl.setText("Actual distance:" if dist else "Actual (GPS):")
+            self.vdo_w_meas.setVisible(mode == "dist")
             self._vdo_recalc()
 
         def _reload_vdo(self):
@@ -4144,8 +4276,8 @@ if HAVE_QT:
                 else:
                     nk = _vs.k_from_measured(k, self.vdo_shown.value(),
                                              self.vdo_actual.value())
-                    why = "reads %+.1f%%" % ((self.vdo_shown.value()
-                                             / self.vdo_actual.value() - 1) * 100)
+                    why = "the odometer reads %+.1f%%" % (
+                        (self.vdo_shown.value() / self.vdo_actual.value() - 1) * 100)
             except ValueError as ex:
                 return None, str(ex)
             return nk, why
@@ -4172,8 +4304,7 @@ if HAVE_QT:
                 self.vdo_n_result.setText("No speedometer map in this definition.")
                 self.vdo_apply_n.setEnabled(False)
                 return
-            vals = spd.values()
-            which = "speed points" if _vs.has_slope_break(vals[0], vals[1]) \
+            which = "speed points" if _vs.map_has_slope_break(self.session) \
                 else "needle positions"
             self.vdo_n_result.setText(
                 "Scales the speedometer map's %s by %.4f (reads %+.1f%%).%s"
@@ -4188,11 +4319,17 @@ if HAVE_QT:
             nk, why = self._vdo_target()
             if nk is None:
                 return
+            old_k = _vs.k_value(self.session)
             try:
                 _vs.set_k_value(self.session, nk, "K-value (%s)" % why)
             except ValueError as ex:
                 QtWidgets.QMessageBox.warning(self, "K-value", str(ex))
                 return
+            # a speed read before this change is stale: the needle shows
+            # what the new K-value makes of it (step 2 corrects the rest)
+            if old_k:
+                self.vdo_n_shown.setValue(
+                    _vs.speed_after_k_change(self.vdo_n_shown.value(), old_k, nk))
             self._reload()
             self._after_write()
 
@@ -6939,7 +7076,8 @@ if HAVE_QT:
                                    ("Y", getattr(e, "y", None), "Y axis")):
                 d = axes.get(tag, "")
                 if d or (axis is not None and getattr(axis, "count", 0)):
-                    u = (axis.units or "").strip() if axis is not None else ""
+                    u = (_units.label((axis.units or "").strip())
+                         if axis is not None else "")
                     n = getattr(axis, "count", 0) if axis is not None else 0
                     bits = []
                     if n:
@@ -6993,7 +7131,10 @@ if HAVE_QT:
             self.title.setText("%s%s   [%s%s]   %s%s" % (
                 e.name or e.label or "(no symbol)",
                 '   "%s"' % text if text else "", _kind_text(e),
-                "  " + shape if shape else "", e.units, missing))
+                "  " + shape if shape else "",
+                _units.label(e.units or "") if not (
+                    getattr(e, "options", None)
+                    or getattr(e, "text_kind", "")) else e.units, missing))
 
         def compare_with_version(self, version_id, quiet=False) -> bool:
             """Make one of the primary's own saved versions (its version
@@ -8176,6 +8317,8 @@ if HAVE_QT:
             if not ok or self.primary is None:
                 return False
             self._eeprom = bytes(eeprom)
+            #: as read, for a flasher write of only what was edited since
+            self._eeprom_orig = self._eeprom
             self._eeprom_dirty = False
             self._backup_path = None
             if path:
@@ -8470,7 +8613,8 @@ if HAVE_QT:
             held = getattr(self, "_eeprom", None)
             if held is not None:
                 dlg = gui_eeprom.open_editor(self, held, name=name,
-                                             on_save=self._eeprom_editor_save)
+                                             on_save=self._eeprom_editor_save,
+                                             versions=self._eeprom_versions(len(held)))
                 if dlg is None:
                     return
                 dlg.exec()
@@ -8485,7 +8629,8 @@ if HAVE_QT:
                     if bytes(data) != bytes(self._container_eeprom() or b""):
                         self._container_eeprom_adopt(data)
                 dlg = gui_eeprom.open_editor(self, inner, name=name,
-                                             on_save=_adopt)
+                                             on_save=_adopt,
+                                             versions=self._eeprom_versions(len(inner)))
                 if dlg is None:
                     return
                 dlg.exec()
@@ -8495,6 +8640,26 @@ if HAVE_QT:
             # (the menu item is only there when the tab stores an EEPROM)
             QtWidgets.QMessageBox.information(
                 self, "EEPROM editor", "This tab stores no EEPROM.")
+
+        def _eeprom_versions(self, size):
+            """What the EEPROM editor can compare this tab's EEPROM with (the
+            saved versions of its set, the original first)."""
+            from . import gui_eeprom_versions as _ev
+            try:
+                return _ev.versions_for(self, size)
+            except Exception:
+                return []
+
+        def _eeprom_compare_id(self):
+            """The version an EEPROM tab compares with (the editor opens on it)."""
+            from . import gui_eeprom_versions as _ev
+            return _ev.chosen_id(self)
+
+        def _eeprom_compare_with(self, cid):
+            """A version picked in the EEPROM editor is the tab's comparison,
+            as when it is picked in the project panel."""
+            if self.project_ref is not None and self.is_eeprom_image():
+                _gp.compare_with_checkpoint(self, cid, quiet=True)
 
         def is_eeprom_image(self) -> bool:
             """This tab holds an ECU's EEPROM image itself (not a flash with
@@ -8529,7 +8694,10 @@ if HAVE_QT:
                     _p.edit_bytes(0, edited)
                     _self.win._workspace_changed(_self)
             dlg = gui_eeprom.open_editor(
-                self, cur, name="%s [EEPROM]" % p.binfile.name, on_save=_adopt)
+                self, cur, name="%s [EEPROM]" % p.binfile.name, on_save=_adopt,
+                versions=self._eeprom_versions(len(cur)),
+                compare_id=self._eeprom_compare_id(),
+                on_compare=self._eeprom_compare_with)
             if dlg is None:
                 return None
             dlg.exec()
@@ -8753,14 +8921,16 @@ if HAVE_QT:
             self.cmpsize = cmpsize
             self.view = None            # scroll and selection, once left
 
-    class TableTabBar(QtWidgets.QTabBar):
+    from . import gui_tabs as _gt
+
+    class TableTabBar(_gt.CloseTabBar):
         """The tables open in one file tab. The preview tab -- the one the
         next click in the tree replaces -- is drawn in italics. Middle-click
-        closes a tab."""
+        closes a tab. The close buttons are drawn by gui_tabs, not by the
+        style (macOS draws none)."""
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            self.setTabsClosable(True)
             self.setMovable(True)
             self.setExpanding(False)
             self.setDocumentMode(True)
@@ -8806,14 +8976,15 @@ if HAVE_QT:
                     return
             super().mouseReleaseEvent(ev)
 
-    class TabBar(QtWidgets.QTabBar):
+    class TabBar(_gt.ClosableTabs):
         """Tabs marked by what they hold -- ECU blue, TCU amber -- so a
         glance says which kind of file each one is. The colour is the tab's
         ``tabData``; a tab without one (an empty tab) is drawn plainly. The
         current tab stands out: the style's own selected look, a bold label
         and a thick bar of its colour along the top; the others get only a
         thin line of theirs and slightly dimmed text.
-        Middle-click closes a tab, as in a browser."""
+        Middle-click closes a tab, as in a browser; a right-click offers Close
+        tab; the close buttons are drawn by gui_tabs (macOS draws none)."""
 
         #: the current tab's bar and the others' line, in pixels
         CURRENT_BAR, OTHER_LINE = 4, 2
@@ -9153,8 +9324,7 @@ if HAVE_QT:
             self.resize(1200, 760)
             self._quiet_close = False
             self.tabs = QtWidgets.QTabWidget()
-            self.tabs.setTabBar(TabBar())
-            self.tabs.setTabsClosable(True)
+            self.tabs.setTabBar(TabBar())          # draws its own close buttons
             self.tabs.setMovable(True)
             self.tabs.setDocumentMode(True)
             self.tabs.setElideMode(QtCore.Qt.TextElideMode.ElideNone)
@@ -9162,7 +9332,9 @@ if HAVE_QT:
             # scroll arrows rather than a wider window when the tabs run out
             # of room (some styles default to no arrows)
             self.tabs.setUsesScrollButtons(True)
-            self.tabs.tabCloseRequested.connect(self._close_tab_at)
+            # the bar, not the widget: the widget forwards a close request only for
+            # tabs the style made closable, and these draw their own buttons
+            self.tabs.tabBar().tabCloseRequested.connect(self._close_tab_at)
             self.tabs.currentChanged.connect(self._on_tab_changed)
             plus = self._plus_btn = QtWidgets.QToolButton()
             plus.setText("+")
@@ -9521,12 +9693,13 @@ if HAVE_QT:
             ws.adopt_primary(session, path)
             return ws
 
-        def load_from_image(self, data, name, took=None):
+        def load_from_image(self, data, name, took=None, moved=None):
             """A read from a module: straight into a project -- the active
             tab's, if the user says so, else a new untitled one -- with the
             read as its original. Never replaces anything already open.
-            ``took``: seconds the read took (said in the prompt)."""
-            return _gp.open_read(self, data, name, took=took) is not None
+            ``took``: seconds the read took (said in the prompt); ``moved``:
+            bytes the read moved, when only part of the image was read."""
+            return _gp.open_read(self, data, name, took=took, moved=moved) is not None
 
         def load_backup(self, flash, eeprom, path=None, name=None, took=None):
             """A flash + EEPROM pair: a full-backup read (into a project, as
@@ -10020,7 +10193,7 @@ if HAVE_QT:
                       needs_file=True, enabled_when=_dyno_ok)
 
             def _fsw_open(_c=False):
-                from . import gui_featureswitch as _gfs   # feature switches
+                from . import gui_featureswitch as _gfs   # function switches
                 if cw() is not None:
                     _gfs.open_for(cw())
 
@@ -10030,7 +10203,7 @@ if HAVE_QT:
                     return _gfs.availability(cw()) is None
                 except Exception:
                     return False
-            self._act(tools, "Feature switches...", _fsw_open,
+            self._act(tools, "Function switches...", _fsw_open,
                       needs_file=True, enabled_when=_fsw_ok)
 
             def _shiftedit_ok(kind):
@@ -10722,6 +10895,8 @@ def run(primary_path: Optional[str] = None,
         return 0                    # the running window has it
     from . import diagnostics
     diagnostics.install(app)    # a hang or a crash now leaves a log behind
+    from . import gui_msgcenter
+    gui_msgcenter.install(app)
     app.setApplicationName(branding.APP_NAME)
     app.setOrganizationName(branding.ORG)
     app.setWindowIcon(app_icon())
@@ -10810,6 +10985,8 @@ def _run_tool(tool: str, app_id: str, make_dialog):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     from . import diagnostics
     diagnostics.install(app)
+    from . import gui_msgcenter
+    gui_msgcenter.install(app)
     app.setApplicationName(branding.APP_NAME)
     app.setOrganizationName(branding.ORG)
     use_tool_icon(tool)

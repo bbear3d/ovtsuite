@@ -220,7 +220,7 @@ EDC15, EDC16, ZF 6HP, ZF 8HP, Aisin, HVAC) ships no Python source. The open-sour
 ZF 5HP) are unchanged.
 
 - **Every file is compiled**, not only the ones worth protecting: checksum, seed/key, map
-  finders, feature switches and knowledge-base code alike. That costs only build time, and it
+  finders, function switches and knowledge-base code alike. That costs only build time, and it
   leaves no choice to get wrong. `ovtsuite/modules/native.py` runs Cython (pure-Python mode,
   `annotation_typing=False`, so the semantics are the source's) and then the C compiler through
   setuptools. Each file becomes an extension module beside where its source would be.

@@ -51,8 +51,12 @@ class MockKw1281Module(_Serial):
     """A KW1281 module at ``address`` that answers only at ``baud``."""
 
     def __init__(self, address=0x17, baud=10400, part="4F0920930N", desc="KOMBIINSTR. VDO",
-                 coding=7231, wsc=12345, login_code=12345):
+                 coding=7231, wsc=12345, login_code=12345, edc15_adapt=False):
         super().__init__()
+        #: answer adaptation reads as an EDC15 does (the 16-bit value,
+        #: then 0xE7 and four measuring cells; reads refused before the login) and
+        #: acknowledge a save with a plain ACK
+        self.edc15_adapt = edc15_adapt
         self.address = address
         self.baud = baud
         self.part, self.desc = part, desc
@@ -191,6 +195,12 @@ class MockKw1281Module(_Serial):
             if ch not in self.adaptation:
                 return self._nak()
             v = self.adaptation[ch]
+            if self.edc15_adapt:
+                if not self.logged_in:
+                    return self._nak()
+                self._send_block(0xE6, bytes([ch, v >> 8, v & 0xFF, 0xE7, 0x01, 0x69, 0x00, 0x31, 0xC8, 0xAA,
+                                              0x31, 0xC8, 0xFF, 0x17, 0x66, 0x0C]))
+                return
             self._send_block(0xE6, bytes([ch, v >> 8, v & 0xFF, 0x01, 0x01, 0x02]))
         elif title == 0x22:
             ch, v = body[0], (body[1] << 8) | body[2]
@@ -203,6 +213,9 @@ class MockKw1281Module(_Serial):
             w = (body[3] << 16) | (body[4] << 8) | body[5]
             self.adaptation[ch] = v
             self.saved.append((ch, v, w))
+            if self.edc15_adapt:
+                self._send_block(0x09, b"")
+                return
             self._send_block(0xE6, bytes([ch, v >> 8, v & 0xFF]))
         elif title == 0x10:
             c2 = (body[0] << 8) | body[1]

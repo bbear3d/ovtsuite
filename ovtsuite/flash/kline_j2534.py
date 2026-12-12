@@ -94,6 +94,10 @@ _SLOW_INIT_CONFIG = {
     "FIVE_BAUD_MOD": 0x01,  # tester sends inverted KB2, no inverted address back
 }
 
+#: P1_MAX (ms of silence that ends a reply) set on a fast-init channel for a
+#: read session: past the gaps inside one ECU reply, far below the 20 ms default.
+_FAST_CHANNEL_P1_MAX = 5
+
 # A J2534 device clocks the K-line UART from its OWN base clock via an integer/
 # fractional divisor, so it can only produce a fixed grid of actual rates.  The
 # ECU's High rate (speed byte 0xA7) is ~244898 -- which is 3_000_000/12.25, an
@@ -125,6 +129,16 @@ J2534_HIGH_BAUD_CANDIDATES = [
 # discovered high bauds cached for this app run, keyed by the session speed byte
 # (so the fresh-init sweep runs once, not on every connect)
 _DISCOVERED_HIGH_BAUD = {}
+
+
+def is_openport(dev) -> bool:
+    """Whether ``dev`` (an opened J2534 device) is a Tactrix OpenPort: the
+    direct-USB one, or the vendor's DLL, in-process or through the 32-bit
+    bridge (``j2534.open_device`` records the product on those)."""
+    if type(dev).__name__ == "OpenPort":
+        return True
+    product = str(getattr(dev, "product", "") or "").lower()
+    return "openport" in product or "tactrix" in product
 
 
 def _cks(frame: bytes) -> int:
@@ -236,8 +250,8 @@ class J2534KLine:
         """Open the J2534 channel for the CURRENT init mode.
 
         FAST: ISO14230 (hardware fast-init pulse).  SLOW: ISO9141 with the KWP
-        byte-timing ODIS uses for 5-baud init -- some stacks only perform
-        FIVE_BAUD_INIT on an ISO9141 channel, and ODIS ran the whole P475 flash
+        byte-timing the vendor tool uses for 5-baud init -- some stacks only perform
+        FIVE_BAUD_INIT on an ISO9141 channel, and the vendor tool ran the whole P475 flash
         on ISO9141."""
         if self._fast:
             proto = J.ISO14230
@@ -254,7 +268,7 @@ class J2534KLine:
                     pass
         else:
             proto = J.ISO9141
-            flags = J.ISO9141_NO_CHECKSUM                       # ODIS used flags 0x200
+            flags = J.ISO9141_NO_CHECKSUM                       # the vendor tool used flags 0x200
             self._ch = self._dev.connect(proto, self._baud0, flags)
             try:
                 self._ch.pass_all()
@@ -264,7 +278,14 @@ class J2534KLine:
                 self._ch.set_config(DATA_RATE=self._baud0)
             except Exception:
                 pass
+            # An OpenPort's firmware sits out W2/W3 (0xE7, ~230 ms) before it
+            # sends the inverted KB2, so the ECU (which allows ~50 ms) drops the
+            # session: key bytes arrive, then no reply to the first request.
+            # Left at the device default the inverted KB2 follows in ~30 ms.
+            skip = ("W2", "W3") if is_openport(self._dev) else ()
             for name, val in _SLOW_INIT_CONFIG.items():
+                if name in skip:
+                    continue
                 try:
                     self._ch.set_config(**{name: val})          # each best-effort
                 except Exception:
@@ -522,6 +543,28 @@ class J2534KLine:
             except Exception:
                 pass
 
+    def set_read_timing(self):
+        """:meth:`set_session_timing` for a read session. A slow-init (ISO9141)
+        channel keeps the 5-baud init's P3_MIN 55 ms before each send and
+        P1_MAX 20 ms to end each reply, which put 75 ms on every 256-byte
+        upload block (an EDC16 calibration read took 259 s against 103 s on a
+        fast-init channel of the same cable). A fast-init (ISO14230) channel
+        is already set up without the P3 wait, but a device that ends a reply
+        on P1_MAX silence rather than on its length (the OpenPort) still waits
+        20 ms after every reply: 60 ms against 40 ms for a measuring-block
+        read, and a slower calibration read at the lower link speeds. So it
+        gets the shorter P1_MAX as well; a reply it splits is put back
+        together in :meth:`_recv_message`."""
+        if self._ch is None:
+            return
+        if self._ch_proto == J.ISO9141:
+            self.set_session_timing()
+            return
+        try:
+            self._ch.set_config(P1_MAX=_FAST_CHANNEL_P1_MAX)
+        except Exception:
+            pass
+
     # -- high-baud discovery support (driven by edc16._find_high_baud) --------
     def high_baud_candidates(self):
         return list(J2534_HIGH_BAUD_CANDIDATES)
@@ -599,6 +642,13 @@ class J2534KLine:
         # own ack ever went out, desyncing the dialog a byte early. See
         # _poll_into_rx, which only keeps the first and holds the rest in
         # self._carry for the next call.
+        if len(data) != 1:
+            # a whole KWP2000 frame (kwp.py's fast send asks for this too):
+            # one framed exchange, the reply frame landing whole in self._rx.
+            # The one-byte capture below would keep only its first byte, and
+            # kwp.py's body read(n) would then come up short.
+            self._feed(bytes(data), echo=False)
+            return
         if self._trace:
             self._trace("tx", bytes(data))
         self._ch.write(bytes(data), timeout_ms=max(100, len(data) * 4))
@@ -619,7 +669,7 @@ class J2534KLine:
             self._trace("tx", frame)
         # PassThruWriteMsgs blocks up to this timeout for the frame to clock out.
         # A slow-init K-line session can effectively stay at 10400 baud (the SM2
-        # ISO9141 channel ignores the Medium switch, as ODIS's own flash did), so a
+        # ISO9141 channel ignores the Medium switch, as the vendor tool's own flash did), so a
         # full 253-byte TransferData frame needs ~250 ms -- far past the old fixed
         # 100 ms, which timed out with sent=0 and aborted the write. Scale the
         # timeout to the frame size (~1 ms/byte at 10400) with generous headroom.

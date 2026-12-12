@@ -35,10 +35,19 @@ class SimClusterLink:
                  ident: str = "1J0920806M  KOMBI+WEGFAHRSP VDO V07",
                  require_seed_key: bool = True, refuse_write_at=None,
                  corrupt_write_at=None, version_bytes: Optional[bytes] = None,
-                 no_seed: bool = False):
+                 no_seed: bool = False, mem: Optional[bytes] = None,
+                 nec_mem: Optional[bytes] = None):
         from ..platforms.vdo import rom_bytes
         #: the cluster's EEPROM, at its own size
         self.eeprom = bytearray(eeprom)
+        #: the simulated main-CPU memory (custom 0x86) and NEC memory
+        #: (custom 0xA6/0xA7) -- a repeating pattern unless given, so a test
+        #: can tell a chunk's address from its bytes
+        self.mem = bytearray(mem) if mem is not None else bytearray(
+            (i & 0xFF) for i in range(0x20000))
+        self.nec_mem = bytearray(nec_mem) if nec_mem is not None else bytearray(
+            ((i * 3) & 0xFF) for i in range(0x10000))
+        self.nec_writes: List[int] = []
         self.version = version
         # ``version_bytes`` is the raw reply of a cluster whose version is not
         # the usual 8 characters and two numbers
@@ -190,6 +199,7 @@ class SimClusterLink:
 
     def _handle(self, title, body):
         ACK, NAK = [_vc.BT_ACK], [_vc.BT_NAK]
+        unlocked = self.code_ok and (self.level == 7 or self.no_seed)
         if title == _vc.BT_READ_IDENT:
             return [self._ascii_block(self.ident[i:i + 12])
                     for i in range(0, len(self.ident), 12)]
@@ -200,6 +210,32 @@ class SimClusterLink:
                 return [ACK]
             if cmd is not None and cmd > 0x80 and not self.custom_on:
                 return [NAK]
+            if cmd == _vc.CMD_READ_MEMORY:
+                n, addr = body[1], body[2] | (body[3] << 8) | (body[4] << 16)
+                if not unlocked:
+                    return [NAK]
+                if addr + n > len(self.mem):
+                    self.overruns.append(addr)
+                    return [NAK]
+                self.reads.append(addr)
+                return [[_vc.BT_CUSTOM, bytes(self.mem[addr:addr + n])]]
+            if cmd == _vc.CMD_READ_NEC_MEMORY:
+                n, addr = body[1], body[2] | (body[3] << 8)
+                if not unlocked:
+                    return [NAK]
+                if addr + n > len(self.nec_mem):
+                    self.overruns.append(addr)
+                    return [NAK]
+                self.reads.append(addr)
+                return [[_vc.BT_CUSTOM, bytes(self.nec_mem[addr:addr + n])]]
+            if cmd == _vc.CMD_WRITE_NEC_MEMORY:
+                n, addr = body[1], body[2] | (body[3] << 8)
+                data = bytes(body[4:4 + n])
+                if not unlocked:
+                    return [NAK]
+                self.nec_mem[addr:addr + n] = data
+                self.nec_writes.append(addr)
+                return [ACK]
             if cmd == 0x84:
                 v = body[1]
                 data = self.version_bytes if v == 0 else bytes([v, 0x19])
@@ -226,7 +262,6 @@ class SimClusterLink:
                     self.level = 7
                 return [ACK]
             return [NAK]
-        unlocked = self.code_ok and (self.level == 7 or self.no_seed)
         if title == _vc.BT_READ_EEPROM:
             n, addr = body[0], (body[1] << 8) | body[2]
             if not unlocked:

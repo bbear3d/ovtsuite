@@ -42,6 +42,20 @@ FLASH_END = 0x7FEE2                 # ReadFlash packet loop end (last 0x11E byte
 BOOT_START, BOOT_END = 0x7C000, 0x7FFFF
 MAIN_START, MAIN_END = 0x00000, 0x7BFFF
 EEPROM_SIZE = 512
+#: Address/value pairs the EEPROM loader is given per 0xA9/0xAA command (its
+#: count is one byte). The loader takes the pairs from the UART's one-byte
+#: receive buffer and does not read it while it waits for the serial EEPROM to
+#: finish a write (up to about 10 ms). Pairs that arrive back to back (about
+#: 1 ms a byte) therefore overrun each other, the loader's pairing slips by a
+#: byte, it waits for a value that never comes and no final reply arrives (a
+#: read timeout; the ECU stays in the loader until it is powered off). So the
+#: host pauses :data:`EEPROM_PAIR_PAUSE` after every pair, which is what makes a
+#: long command safe; with one pair per command the reply and the next command
+#: sit between two writes and need no pause (the slow fallback).
+EEPROM_PAIRS_PER_COMMAND = 255
+#: Seconds of silence after each pair of a command, longer than the EEPROM's
+#: worst-case write. Ignored when a command carries a single pair.
+EEPROM_PAIR_PAUSE = 0.025
 
 SPEEDS = {"Low": None, "Medium": (0x50, 38400), "High": (0x87, 124800)}
 
@@ -125,7 +139,7 @@ A19_LO = (0x170000, 0x470000, 0x870000)
 
 # The C167's own 32 KB internal boot ROM, as the RUNNING ECU maps it. Much of
 # the firmware lives here rather than in the flash: each reference image makes
-# ~1000 `CALLS 00H, <off>` into it, 99.4-99.8% at offsets <= 0x7FFF. The V4.1
+# ~1000 `CALLS 00H, <off>` into it, 99.4-99.8% at offsets <= 0x7FFF. The EDC15
 # checksum worker is one of these routines (`CALLS 00H, 1584H` -- sub_1584,
 # ported as ovtsuite.flash.loaders.loader_checksum).
 #
@@ -745,6 +759,8 @@ class Edc15Flash:
         if self._loader != "flash":
             raise KLineError("write_flash_full needs the flash loader")
         lay = self.layout
+        if lay is LAYOUT_1M or len(image) == LAYOUT_1M.size:
+            raise KLineError(WRITE_1M_UNSUPPORTED)
         if len(image) < lay.size:
             raise ValueError("EDC15 image must be 0x%X bytes; got %d" % (lay.size, len(image)))
         stage = on_stage or (lambda s: None)
@@ -1062,25 +1078,39 @@ class Edc15Flash:
         kwp.receive()                                   # trailing ACK
         return bytes(ee)
 
-    def _eeprom_write_pairs(self, pairs):
+    def _eeprom_write_pairs(self, pairs, per_command=None, pause=None, progress=None):
+        """Write ``(address, value)`` pairs with the loader's 0xA9/0xAA commands:
+        runs of the same page, ``per_command`` pairs a command (see
+        :data:`EEPROM_PAIRS_PER_COMMAND`), the host pausing ``pause`` seconds after
+        every pair but the last of a command, whose reply ends the command."""
         kwp = self.kwp
+        per_command = per_command or EEPROM_PAIRS_PER_COMMAND
+        pause = EEPROM_PAIR_PAUSE if pause is None else pause
+        done = 0
         i = 0
         while i < len(pairs):
             page1 = pairs[i][0] > 0xFF
             j = i + 1
-            while j < len(pairs) and (pairs[j][0] > 0xFF) == page1 and j - i < 255:
+            while (j < len(pairs) and (pairs[j][0] > 0xFF) == page1
+                   and j - i < per_command):
                 j += 1
             run = pairs[i:j]
             kwp.send(0xAA if page1 else 0xA9, bytes([len(run)]), exclude_addresses=True,
                      _then_read=self._reply_with_write())
             if not kwp.receive().is_positive(_kwp.SVC_TRANSFER):
                 raise KLineError("Write EEPROM (batched) failed")
-            raw = bytearray()
-            for addr, val in run:
-                raw += bytes([addr & 0xFF, val & 0xFF])
-            self._write_for_reply(bytes(raw))
+            for n, (addr, val) in enumerate(run):
+                pair = bytes([addr & 0xFF, val & 0xFF])
+                if n < len(run) - 1:
+                    self.k.write_bytes(pair)
+                    time.sleep(pause)                   # the loader is busy with the EEPROM
+                else:
+                    self._write_for_reply(pair)         # the last pair; its reply is next
             if not kwp.receive().is_positive(_kwp.SVC_TRANSFER):
                 raise KLineError("Write EEPROM (batched) failed")
+            done += len(run)
+            if progress:
+                progress(done, len(pairs))
             i = j
 
     def read_eeprom(self, on_stage=None) -> bytes:
@@ -1095,35 +1125,69 @@ class Edc15Flash:
             self.try_close()
         return ee
 
-    def write_eeprom(self, new, on_stage=None, on_percent=None, is_stop=None):
+    def write_eeprom(self, new, on_stage=None, on_percent=None, is_stop=None,
+                     changes_from=None, force_full=False):
         """Write ``new`` (512 bytes): dump, write only differing bytes, then
-        read back in-session and verify. Returns (readback, changed_count)."""
+        read back in-session and verify. Returns (readback, changed_count).
+
+        ``force_full``: write every one of the 512 bytes, even those the ECU
+        already holds (the count returned is then 512).
+
+        ``changes_from``: the 512 bytes ``new`` was edited from. Only the bytes
+        ``new`` changed in it are written (those the ECU does not already
+        hold), the rest of the ECU's EEPROM stays as it is even where ``new``
+        differs from it, and only the written bytes are verified."""
         if self._loader != "eeprom":
             raise KLineError("write_eeprom needs the EEPROM loader")
         new = bytes(new)
         if len(new) != EEPROM_SIZE:
             raise ValueError("EEPROM image must be %d bytes; got %d" % (EEPROM_SIZE, len(new)))
+        if changes_from is not None:
+            changes_from = bytes(changes_from)
+            if len(changes_from) != EEPROM_SIZE:
+                raise ValueError("the EEPROM to compare with must be %d bytes; got %d"
+                                 % (EEPROM_SIZE, len(changes_from)))
         stage = on_stage or (lambda s: None)
         try:
             stage("Reading current EEPROM...")
             cur = self._eeprom_dump()
-            pairs = [(a, new[a]) for a in range(EEPROM_SIZE) if cur[a] != new[a]]
+            if changes_from is None:
+                want = new                      # the ECU should end up holding the image
+            else:
+                want = bytearray(cur)           # ...or what it holds, plus the edits
+                for a in range(EEPROM_SIZE):
+                    if new[a] != changes_from[a]:
+                        want[a] = new[a]
+                want = bytes(want)
+            pairs = [(a, want[a]) for a in range(EEPROM_SIZE)
+                     if force_full or cur[a] != want[a]]
             if on_percent:
                 on_percent(30)
             if not pairs:
-                stage("EEPROM already matches -- nothing to write.")
+                stage("EEPROM already matches -- nothing to write." if changes_from is None
+                      else "The ECU already holds these changes -- nothing to write.")
                 if on_percent:
                     on_percent(100)
                 return cur, 0
             self._stop(is_stop)
-            stage("Writing %d changed byte(s)..." % len(pairs))
-            self._eeprom_write_pairs(pairs)
+            stage("Full write: all %d bytes..." % len(pairs) if force_full
+                  else "Writing %d changed byte(s)..." % len(pairs))
+            self._eeprom_write_pairs(
+                pairs, progress=(lambda d, n: on_percent(30 + 40 * d // n))
+                if on_percent else None)
             if on_percent:
                 on_percent(70)
             stage("Reading back to verify...")
             back = self._eeprom_dump()
-            if back != new:
-                bad = [a for a in range(EEPROM_SIZE) if back[a] != new[a]]
+            if back != want:
+                # a byte that did not take: write those again, one pair a command
+                # (no pause needed), and look again before giving up
+                again = [(a, want[a]) for a in range(EEPROM_SIZE) if back[a] != want[a]]
+                stage("Writing %d byte(s) again, one at a time..." % len(again))
+                self._eeprom_write_pairs(again, per_command=1)
+                back = self._eeprom_dump()
+            if back != want:
+                bad = [a for a in range(EEPROM_SIZE) if back[a] != want[a]]
                 raise KLineError("EEPROM verify failed at %d byte(s) (first 0x%03X)"
                                  % (len(bad), bad[0]))
             stage("EEPROM written and verified.")

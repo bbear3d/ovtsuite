@@ -23,6 +23,7 @@ scan) and the **live session** -- one module, connected, kept alive between
 commands (a KW1281 module drops the link after a second of silence), every
 function tab posting its commands to it. The window never touches a link.
 """
+import contextlib
 import html
 import os
 import queue
@@ -33,6 +34,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import branding
 from .. import realtime as _realtime
+from ..flash import gilpace
+from .. import units as _units
 from ..gui_cellmarks import OFF_FG, PENDING_BG, CellDelegate, dark_fg, mark_pending
 from . import defs as D
 from . import garage as G
@@ -59,8 +62,10 @@ SETTINGS_GROUP = "diag"
 #: how long a live session idles between keep-alives, by protocol -- and,
 #: over CAN (TP 2.0), by transport: the module sends an A3 channel test after
 #: about 0.55 s of tester silence and the channel answers it only while
-#: polling, so the idle must stay under that (the logger uses 0.7 s)
-KEEPALIVE_S = {"kw1281": 0.5, "kwp2000": 2.0, "uds": 1.0, "can": 0.6}
+#: polling, so the idle must stay under that (the logger uses 0.7 s). KWP2000 on
+#: K-line is held under a second too: P3max is 5 s, but a picky module wants the
+#: tester-present sooner
+KEEPALIVE_S = {"kw1281": 0.5, "kwp2000": 0.9, "uds": 1.0, "can": 0.6}
 
 
 def keepalive_idle(sess) -> float:
@@ -97,6 +102,22 @@ class _Ctx:
         return self._w._stop
 
 
+@contextlib.contextmanager
+def _timing_hold(keep_awake: bool = True):
+    """What a worker that talks to a module runs under, as the flasher does:
+    the OS held to prompt timing and off sleep while the window is in the
+    background (:mod:`..realtime`), and a short thread-switch interval so the
+    byte-by-byte KW1281 exchange is not kept waiting for the GUI thread's
+    interpreter lock (a 5 ms wait per byte made an EDC15 restart its block
+    within seconds; see :mod:`..flash.gilpace`)."""
+    gilpace.acquire()
+    try:
+        with _realtime.realtime_session(keep_awake=keep_awake):
+            yield
+    finally:
+        gilpace.release()
+
+
 class _Worker(QtCore.QThread):
     log = QtCore.Signal(str)
     progress = QtCore.Signal(str, int, int)
@@ -112,7 +133,7 @@ class _Worker(QtCore.QThread):
         self._stop = True
 
     def run(self):
-        with _realtime.realtime_session(keep_awake=False):
+        with _timing_hold(keep_awake=False):
             self._run_job()
 
     def _run_job(self):
@@ -156,6 +177,29 @@ class LiveSession(QtCore.QThread):
     def addr(self) -> str:
         return self.row.get("addr", "")
 
+    def _recover(self, sess: ModuleSession, ex: Exception) -> bool:
+        """A K-line session ended under us -- a stall of the interface's USB path
+        longer than the module waits, or the module's own timeout -- and nobody asked:
+        wake the module again on the same link (the 5-baud init, a few seconds) rather
+        than drop the connection. A login does not survive it. False when the session
+        cannot be reopened or was meant to end."""
+        from ..flash.transport import LinkStopped
+        if self._stop or isinstance(ex, LinkStopped) or sess.protocol not in ("kw1281", "kwp2000"):
+            return False
+        if getattr(sess.link, "transport", "") != "kline":
+            return False                        # CAN channels are set up and kept by their own transport
+        self.log.emit("The link to %s dropped (%s); opening the session again..." % (self.addr, ex))
+        try:
+            sess.reconnect(is_stop=lambda: self._stop)
+        except Exception as ex2:
+            self.log.emit("Could not open the session again: %s" % ex2)
+            return False
+        if self.logged_in:
+            self.log.emit("The login was lost with the session; log in again before writing.")
+        self.logged_in = False
+        self.log.emit("Session to %s open again." % self.addr)
+        return True
+
     def post(self, op: str, fn: Callable[[ModuleSession], object]):
         self._q.put((op, fn))
 
@@ -170,7 +214,7 @@ class LiveSession(QtCore.QThread):
         self._q.put(_STOP)
 
     def run(self):
-        with _realtime.realtime_session():
+        with _timing_hold():
             self._run_session()
 
     def _run_session(self):
@@ -197,21 +241,35 @@ class LiveSession(QtCore.QThread):
                     try:
                         sess.keepalive()
                     except Exception as ex:
-                        reason = "link lost: %s" % ex
-                        break
+                        if not self._recover(sess, ex):
+                            reason = "link lost: %s" % ex
+                            break
                     continue
                 if item is _STOP:
                     break
                 op, fn = item
-                try:
-                    self.result.emit(op, fn(sess))
-                except (Refused, NotSupported) as ex:
-                    self.failed.emit(op, str(ex))
-                except Exception as ex:
-                    self.failed.emit(op, str(ex))
-                    if _link_dead(ex):
-                        reason = "link lost: %s" % ex
+                dead = None
+                for attempt in (1, 2):
+                    try:
+                        self.result.emit(op, fn(sess))
                         break
+                    except (Refused, NotSupported) as ex:
+                        self.failed.emit(op, str(ex))
+                        break
+                    except Exception as ex:
+                        if _link_dead(ex) and self._recover(sess, ex):
+                            if attempt == 1 and op in RETRY_AFTER_RECOVERY:
+                                continue            # a read: asked again on the reopened session
+                            self.failed.emit(op, "the link dropped and the session was reopened; "
+                                                 "ask again (%s)" % ex)
+                            break
+                        self.failed.emit(op, str(ex))
+                        if _link_dead(ex):
+                            dead = ex
+                        break
+                if dead is not None:
+                    reason = "link lost: %s" % dead
+                    break
         except Exception as ex:
             reason = str(ex)
         finally:
@@ -223,10 +281,15 @@ class LiveSession(QtCore.QThread):
             self.disconnected.emit(reason)
 
 
+#: reads that are simply asked again after the session was reopened (anything else
+#: reports the drop and leaves the user to repeat it: a write must not run twice unseen)
+RETRY_AFTER_RECOVERY = frozenset(("faults", "group_live", "multi", "uds_live", "gateway_list"))
+
+
 def _link_dead(ex: Exception) -> bool:
     from ..flash.transport import KLineError, KLineTimeout, LinkStopped
     return isinstance(ex, (KLineTimeout, LinkStopped)) or (
-        isinstance(ex, KLineError) and "counter" in str(ex))
+        isinstance(ex, KLineError) and any(w in str(ex) for w in ("counter", "block end", "complement")))
 
 
 # ------------------------------------------------------------------ helpers
@@ -315,12 +378,25 @@ def _unit_frac(unit: str, value) -> Optional[float]:
     the unit has no range here (no bar)."""
     if value is None or not unit:
         return None
-    key = "".join(ch for ch in unit.lower() if ch not in "°� ").strip()
+    key = "".join(ch for ch in unit.lower() if ch not in "°º\u00a0 ").strip()
     rng = _UNIT_RANGES.get(key)
     if rng is None:
         return None
     lo, hi = rng
     return max(0.0, min(1.0, (float(value) - lo) / (hi - lo)))
+
+
+def _shown_reading(name: str, text: str, unit: str, value) -> Reading:
+    """A decoded cell as a tile shows it, in the unit chosen for it in the
+    main app's Tools > Options > Units (the bar placed from the reading as
+    the module sent it)."""
+    frac = _unit_frac(unit, value)
+    c = _units.conv_for(unit) if unit else None
+    if c is None or value is None:
+        return Reading(name, _strip_unit(text, unit), unit, value, frac, "")
+    shown = _units.convert_text(text)
+    return Reading(name, _strip_unit(shown, c.label), c.label, c.shown(value),
+                   frac, "")
 
 
 def _strip_unit(text: str, unit: str) -> str:
@@ -434,7 +510,22 @@ def _cells_rows(t: QtWidgets.QTableWidget, group: int, cells, names=()):
     for i, cell in enumerate(cells or [], 1):
         value, unit, text = cell.decoded          # text is the display string, unit included
         name = names[i - 1] if i - 1 < len(names) and names[i - 1] else ""
-        _row(t, "%03d.%d" % (group, i), name, text, "%02X %02X %02X" % (cell.fid, cell.a, cell.b))
+        _row(t, "%03d.%d" % (group, i), name, _units.convert_text(text),
+             "%02X %02X %02X" % (cell.fid, cell.a, cell.b))
+
+
+def _raw_rows(t: QtWidgets.QTableWidget, group: int, raw: bytes, layout: Optional[str] = None):
+    """A raw reading (block 0 of an EDC15: ten bytes, no formulas sent) as one
+    row per byte -- named and scaled when the module's block 0 is a known
+    ``layout`` (:mod:`.raw0`), else the bytes as numbers."""
+    from . import raw0 as _raw0
+    t.setRowCount(0)
+    if layout:
+        for i, (f, b, v) in enumerate(_raw0.decode(raw, layout), 1):
+            _row(t, "%03d.%d" % (group, i), f.name, _units.convert_text(_raw0.fmt(f, v)), "%02X" % b)
+        return
+    for i, b in enumerate(raw, 1):
+        _row(t, "%03d.%d" % (group, i), "Byte %d" % i, "%d" % b, "%02X" % b)
 
 
 # ------------------------------------------------------------------ window
@@ -467,6 +558,10 @@ class DiagWindow(QtWidgets.QDialog):
         self._trace_file = None
         self._basic_running = False
         self._pending_adapt = None
+        self._adapt_val_user = False          # the Value box holds what the user typed, not the module's value
+        self._adapt_val_setting = False
+        self._adapt_poll_ch = -1              # the channel the read on the queue is for
+        self._adapt_read_ch = -1
         # the Adaptation and Basic settings pages keep their measured cells updating while the module has a session
         self._poll_on = {"adapt_poll": True, "basic_view": True}      # cleared by a refused read, set again by the user's action
         self._poll_inflight: set = set()                              # ops with a read on the session's queue
@@ -1055,6 +1150,7 @@ class DiagWindow(QtWidgets.QDialog):
         row.addWidget(QtWidgets.QLabel("Value:"))
         self.adapt_val = QtWidgets.QSpinBox()
         self.adapt_val.setRange(0, 65535)
+        self.adapt_val.valueChanged.connect(self._adapt_val_edited)
         row.addWidget(self.adapt_val)
         self.adapt_test_btn = QtWidgets.QPushButton("Test")
         self.adapt_test_btn.setToolTip("The module applies the value until it is saved or the session ends")
@@ -2098,10 +2194,32 @@ class DiagWindow(QtWidgets.QDialog):
             self.adapt_ch.setValue(int(self.adapt_defs.item(items[0].row(), 0).text()))
             self.adapt_name.setText(self.adapt_defs.item(items[0].row(), 1).text())
 
+    def _adapt_val_edited(self, _v: int):
+        if not self._adapt_val_setting:
+            self._adapt_val_user = True
+
+    def _set_adapt_val(self, v: int, force: bool = False):
+        """Put the module's value in the Value box (what Test and Save send),
+        unless the user has typed something there since the channel came up."""
+        if self._adapt_val_user and not force:
+            return
+        self._adapt_val_setting = True
+        try:
+            self.adapt_val.setValue(v)
+        finally:
+            self._adapt_val_setting = False
+        self._adapt_val_user = False
+
     def _adapt_channel_changed(self, _v: int):
+        """A different channel: its value is read at once (the page keeps
+        re-reading it from there), the old channel's value is not left up."""
         self._poll_on["adapt_poll"] = True
+        self._adapt_val_user = False
         self._adapt_test_pending = False
         self.adapt_current.setStyleSheet(_pending_style(False))
+        self.adapt_cells.setRowCount(0)
+        self.adapt_current.setText("Channel %03d: ..." % self.adapt_ch.value()
+                                   if self._same_module_live() else "Current value: -")
         self._poll_kick()
 
     def _basic_group_changed(self, _v: int):
@@ -2109,6 +2227,12 @@ class DiagWindow(QtWidgets.QDialog):
         if not self._basic_running:
             self.basic_state.setText("")
         self._poll_kick()
+
+    def _raw_layout(self) -> Optional[str]:
+        """How the selected module's block 0 reads, when it is known."""
+        from . import raw0 as _raw0
+        m = self._module_info(self._current_addr())
+        return _raw0.layout_for(m.part, m.platform) if m is not None and m.protocol == "kw1281" else None
 
     def _basic_def_picked(self):
         items = self.basic_defs.selectedItems()
@@ -2599,6 +2723,10 @@ class DiagWindow(QtWidgets.QDialog):
         self.status.setText("%s %s: %s" % (live.addr, op.replace("_", " "), msg))
         self._log("%s %s failed: %s" % (live.addr, op, msg))
         self._poll_inflight.discard(op)
+        if (op == "adapt_poll" and live.addr == self._current_addr()
+                and self._adapt_poll_ch != self.adapt_ch.value()):
+            self._poll_kick()           # the refused read was for a channel no longer shown: read the one that is
+            return
         if op in self._poll_on:
             self._poll_on[op] = False               # a refused read is not repeated; the user's own Read / Start tries again
         if op == "multi":
@@ -2610,6 +2738,11 @@ class DiagWindow(QtWidgets.QDialog):
             self._sync_procedures_page()
         if live.addr != self._current_addr():
             return
+        if op in ("adapt_poll", "adapt_read") and (self._adapt_poll_ch if op == "adapt_poll"
+                                                   else self._adapt_read_ch) == self.adapt_ch.value():
+            self.adapt_cells.setRowCount(0)
+            self.adapt_current.setText("Channel %03d: %s" % (self.adapt_ch.value(), msg)
+                                       + ("" if live.logged_in else "  (log in first?)"))
         if op == "basic":
             self._basic_running = False
             self.basic_btn.setText("Start basic setting")
@@ -2873,6 +3006,7 @@ class DiagWindow(QtWidgets.QDialog):
         if ("adapt_poll" not in self._poll_inflight and self._poll_on["adapt_poll"]
                 and not self._adapt_test_pending and self._poll_page_wanted(self._pages["Adaptation"])):
             ch = self.adapt_ch.value()
+            self._adapt_poll_ch = ch
             if self._live_post("adapt_poll", lambda s: (ch, s.adaptation_read(ch), s.group_names(0))):
                 self._poll_inflight.add("adapt_poll")
         if ("basic_view" not in self._poll_inflight and self._poll_on["basic_view"] and not self._basic_running
@@ -2888,8 +3022,11 @@ class DiagWindow(QtWidgets.QDialog):
         ch, a, _ = payload
         if ch == self.adapt_ch.value() and not self._adapt_test_pending:
             self.adapt_current.setText("Channel %03d: %d  (0x%04X)" % (ch, a.value, a.value))
+            self._set_adapt_val(a.value)
             _cells_rows(self.adapt_cells, ch, a.cells)
-        self._poll_later()
+            self._poll_later()
+        else:
+            self._poll_kick()               # the channel changed under this read: read the new one now
 
     def _on_basic_view(self, payload):
         g, reading, names = payload
@@ -2904,8 +3041,7 @@ class DiagWindow(QtWidgets.QDialog):
         if reading.cells is not None:
             _cells_rows(self.basic_cells, g, reading.cells, names)
         elif reading.raw is not None:
-            self.basic_cells.setRowCount(0)
-            _row(self.basic_cells, "%03d" % g, "raw", " ".join("%02X" % b for b in reading.raw), "")
+            _raw_rows(self.basic_cells, g, reading.raw, self._raw_layout())
         self._poll_later()
 
     def _live_start(self):
@@ -2978,7 +3114,7 @@ class DiagWindow(QtWidgets.QDialog):
             for i, cell in enumerate(reading.cells):
                 value, unit, text = cell.decoded
                 name = names[i] if names and i < len(names) and names[i] else "Cell %d" % (i + 1)
-                out.append(Reading(name, _strip_unit(text, unit), unit, value, _unit_frac(unit, value), ""))
+                out.append(_shown_reading(name, text, unit, value))
         elif reading.raw is not None:
             out.append(Reading("raw", " ".join("%02X" % b for b in reading.raw), "", None, None, ""))
         elif reading.text is not None:
@@ -3076,12 +3212,15 @@ class DiagWindow(QtWidgets.QDialog):
         live = self._live
         if ok and live is not None:
             live.logged_in = True           # the state line says so until the session ends
+            self._poll_on["adapt_poll"] = True      # channels refused until now can be read
+            self._poll_kick()
         self._update_session_ui()
         self.status.setText("Login accepted" if ok else "Login refused")
 
     # ---- adaptation
     def adapt_read(self):
         ch = self.adapt_ch.value()
+        self._adapt_read_ch = ch
         self._adapt_test_pending = False
         self._poll_on["adapt_poll"] = True
         self.adapt_current.setStyleSheet(_pending_style(False))
@@ -3089,7 +3228,7 @@ class DiagWindow(QtWidgets.QDialog):
 
     def _show_adaptation(self, ch, a):
         self.adapt_current.setText("Channel %03d: %d  (0x%04X)" % (ch, a.value, a.value))
-        self.adapt_val.setValue(a.value)
+        self._set_adapt_val(a.value, force=True)
         _cells_rows(self.adapt_cells, ch, a.cells)
 
     def _on_adapt_read(self, payload):
@@ -3144,6 +3283,8 @@ class DiagWindow(QtWidgets.QDialog):
         self._journal_record(addr=info.addr, module=info.name, function="adaptation", entry_id=entry_id,
                              before=before, after=after, verified=(after == wanted))
         self.adapt_current.setText("Channel %03d: %d  (was %d)" % (ch, after, before))
+        if ch == self.adapt_ch.value():
+            self._set_adapt_val(after, force=True)
         self.adapt_current.setStyleSheet(_pending_style(False))
         self._adapt_test_pending = False
         self._poll_later()
@@ -3368,8 +3509,7 @@ class DiagWindow(QtWidgets.QDialog):
         if reading.cells is not None:
             _cells_rows(self.basic_cells, g, reading.cells, names)
         elif reading.raw is not None:
-            self.basic_cells.setRowCount(0)
-            _row(self.basic_cells, "%03d" % g, "raw", " ".join("%02X" % b for b in reading.raw), "")
+            _raw_rows(self.basic_cells, g, reading.raw, self._raw_layout())
         if self._basic_running and self._same_module_live():
             self._live_post("basic", lambda s: (g, s.basic_setting_read(g), s.group_names(g)))
 
@@ -3701,8 +3841,13 @@ class DiagWindow(QtWidgets.QDialog):
         prompter = self.proc_page.begin_run(doc)
         live.prompter = prompter                  # LiveSession.stop() releases the waiting engine through it
         self._sync_procedures_page()
-        live.post("procedure", lambda s: ProcedureRun(doc, s, res, prompter, journal=journal,
-                                                      log=lambda m: live.log.emit(m), wsc=wsc).run())
+        def run(s):
+            # a question waits on the user for as long as they take: the module's session is
+            # kept going meanwhile (a VDO cluster ends it after a second of silence)
+            prompter.keepalive, prompter.keepalive_s = s.keepalive, keepalive_idle(s)
+            return ProcedureRun(doc, s, res, prompter, journal=journal,
+                                log=lambda m: live.log.emit(m), wsc=wsc).run()
+        live.post("procedure", run)
 
     def _on_procedure(self, result, live: Optional[LiveSession] = None):
         if live is not None:

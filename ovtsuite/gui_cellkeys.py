@@ -164,9 +164,11 @@ def _write(ws, cells, what: str) -> int:
 
 
 def _per_cell(ws, fn: Callable[[float, float], Optional[float]], what: str,
-              skip_off: bool = True) -> int:
+              skip_off: bool = True, shown: bool = False) -> int:
     """Apply ``fn(stored value, display factor) -> new stored value`` (None
-    leaves the cell) to every selected Z cell."""
+    leaves the cell) to every selected Z cell. ``shown``: ``fn(value as
+    shown) -> new value as shown`` instead -- for an expression, which means
+    what is on screen (in the unit chosen there, offset and all)."""
     if not _editable(ws):
         return 0
     m = ws.model
@@ -175,7 +177,14 @@ def _per_cell(ws, fn: Callable[[float, float], Optional[float]], what: str,
         old = m._at(m._vals, r, c)
         if old is None or (skip_off and m._off(old)):
             continue                    # "off" is no number to change
-        nv = fn(old, m._zf(c) or 1.0)
+        if shown:
+            try:
+                nv = fn(m.z_shown(old, c))
+            except (ZeroDivisionError, OverflowError, ValueError):
+                nv = None
+            nv = None if nv is None else m.z_stored(nv, c)
+        else:
+            nv = fn(old, m._zf(c) or 1.0)
         if nv is not None and nv != old:
             cells.append((r, c, nv))
     return _write(ws, cells, what)
@@ -196,7 +205,8 @@ def percent(win, pct: float):
     ws = _ws(win)
     if ws is None:
         return
-    _per_cell(ws, lambda v, f: v * (1.0 + pct / 100.0), "%+g %%" % pct)
+    _per_cell(ws, lambda x: x * (1.0 + pct / 100.0), "%+g %%" % pct,
+              shown=True)
 
 
 def set_step(win):
@@ -435,13 +445,8 @@ def apply_expression(ws, text: str) -> int:
         return 0
     setting = text.strip().startswith("=") and "x" not in text.lower()
 
-    def one(v, f):
-        try:
-            return fn(v * f) / f            # as shown -> stored
-        except (ZeroDivisionError, OverflowError, ValueError):
-            return None
-    return _per_cell(ws, one, "Applied %s" % text.strip(),
-                     skip_off=not setting)
+    return _per_cell(ws, fn, "Applied %s" % text.strip(),
+                     skip_off=not setting, shown=True)
 
 
 def _math_box(ws):
@@ -659,8 +664,7 @@ def fill(ws, text: str) -> int:
             except ValueError:
                 _say(ws, "Not a number: %r." % text)
                 return 0
-            f = m._zf(b)
-            one = [(a, b, val / f if f else val)]
+            one = [(a, b, m.z_stored(val, b))]
         cells.extend(one)
     n = _write(ws, cells, "Filled with %s" % text.strip())
     ws.table.setFocus()

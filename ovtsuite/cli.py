@@ -49,7 +49,7 @@ def _edc15_identify(b):
         rep = checksum15.verify(data)
         state = "CANNOT VERIFY" if rep.unreadable else ("OK" if rep.ok else "MISMATCH")
         print("checksums:     %s (%s, %d ranges from the image's own verify driver)"
-              % (state, "MSA15/EDC15V" if v3 else "V4.1", len(rep.checks)))
+              % (state, "MSA15/EDC15V" if v3 else "EDC15", len(rep.checks)))
 
 
 def _zf6hp_identify(b):
@@ -509,7 +509,8 @@ def cmd_patch_diff(args):
         # a table taken whole, changed or not (COMPARISON's values, as the rest)
         w = want.lower()
         hits = [e for e in list(comparison.entities) + P._variants(comparison)
-                if (e.name or "").lower() == w] or                [e for e in list(comparison.entities) + P._variants(comparison)
+                if (e.name or "").lower() == w] or \
+               [e for e in list(comparison.entities) + P._variants(comparison)
                 if w in (e.name or "").lower() or w in (e.label or "").lower()]
         if not hits:
             print("no parameter matches --table %r" % want)

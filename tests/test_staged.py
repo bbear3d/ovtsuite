@@ -299,7 +299,7 @@ def test_an_eeprom_job_carries_the_loader_and_the_command_set():
     assert read["regions"] == [{"addr": 0, "size": 512}]
     assert "sectors" not in read and "blocks" not in read and "read" not in read
     assert read["eeprom"] == {"size": 512, "dump": 0xA6,
-                              "page0": 0xA9, "page1": 0xAA, "max_run": 255}
+                              "page0": 0xA9, "page1": 0xAA, "max_run": 1}
     assert len(read_blob) == read["loader"]["length"], "a read ships the loader alone"
     assert read["speed"] == 0, "EEPROM work stays at 10400"
 

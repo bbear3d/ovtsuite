@@ -20,7 +20,7 @@ real units, and checksums are corrected on every save and before every write.
 Two files compare **map by map, even across different software versions** of
 the same ECU, where every table sits at another address.
 
-Around the editor are the tools a tune needs: feature switches, injector setup,
+Around the editor are the tools a tune needs: function switches, injector setup,
 a dyno chart, fault-code editing and reports, a flasher, a two-ECU data logger
 with optimised logging blocks, a converter between definition and binary
 formats, a CAN/K-line bus sniffer, an ECU simulator, and an AI assistant that
@@ -79,7 +79,7 @@ on its own).
 
 **New tools**
 
-- **Feature switches** (EDC15 / EDC16, [more](#engine-tools)): turn cruise
+- **Function switches** (EDC15 / EDC16, [more](#engine-tools)): turn cruise
   control, EGR, the particulate filter, the wideband O2 sensor, the MAP
   sensor (1 to 6 bar), the smoke limiter's input, the gearbox type and more
   on or off. Each function is changed as one undo step with a preview of
@@ -152,7 +152,7 @@ The full list of changes is in each release's notes on the
   so on. Each has a readable name next to its A2L symbol. German
   descriptions from DAMOS and WinOLS files are translated, and units are
   shown in English.
-- **Functions, not single values.** A feature switch or an injector change
+- **Functions, not single values.** A function switch or an injector change
   edits every value, table and fault path that belongs to it, together, as
   one undo step, after showing you each one.
 - **Projects, not loose files.** One `.ovt` file holds a car:
@@ -213,8 +213,8 @@ parameter tree), checksum correction and that unit's tools.
 
 | Module | Control units | What the module adds | Version | Licence |
 |---|---|---|---|---|
-| **Bosch EDC16** | EDC16U31 / U34 (2 MB) VW PD TDI ECUs. Families P350 (038906016…, 038997016…), P475 and P447 (03G906016…), P529, P213. EDC16U1 (1 MB) is untested and may not be compatible. | About 10,000 named parameters per file; all checksums (block/span, prog/boot, header, signatures, digests); MPC and 4 KB EEPROM/immobiliser editor; feature switches; injector setup (experimental) and end of injection (PD); dyno chart; fault-code status decoding; optimised logging blocks; Tune from logs; `.sgo` / `.dim` round-trip; XDF export | 1.1.0 (stable) | Free, closed source |
-| **Bosch EDC15** | EDC15VM+ (VP37, e.g. 1.9 TDI ALH 038906012…), EDC15P (PD, 038906019…), EDC15M (2.5 V6 TDI, 8E0907401…), and the older MSA15 / EDC15V (256 KB, 028906021…, 038906018…). | Per-dataset parameter tree (manual / automatic); V4.1 checksum chain read from the image's own routine; 512-byte EEPROM editor (immobiliser, SKC, odometer, DSV coding, trims, virginize); feature switches including Auto to Manual Conversion; injector setup (PD injectors, VP37 pump head and nozzles; experimental) and end of injection (PD); dyno chart; fault-code status decoding; optimised logging blocks | 1.1.0 (stable) | Free, closed source |
+| **Bosch EDC16** | EDC16U31 / U34 (2 MB) VW PD TDI ECUs. Families P350 (038906016…, 038997016…), P475 and P447 (03G906016…), P529, P213. EDC16U1 (1 MB) is untested and may not be compatible. | About 10,000 named parameters per file; all checksums (block/span, prog/boot, header, signatures, digests); MPC and 4 KB EEPROM/immobiliser editor; function switches; injector setup (experimental) and end of injection (PD); dyno chart; fault-code status decoding; optimised logging blocks; Tune from logs; `.sgo` / `.dim` round-trip; XDF export | 1.1.0 (stable) | Free, closed source |
+| **Bosch EDC15** | EDC15VM+ (VP37, e.g. 1.9 TDI ALH 038906012…), EDC15P (PD, 038906019…), EDC15M (2.5 V6 TDI, 8E0907401…), and the older MSA15 / EDC15V (256 KB, 028906021…, 038906018…). | Per-dataset parameter tree (manual / automatic); EDC15 checksum chain read from the image's own routine; 512-byte EEPROM editor (immobiliser, SKC, odometer, DSV coding, trims, virginize); function switches including Auto to Manual Conversion; injector setup (PD injectors, VP37 pump head and nozzles; experimental) and end of injection (PD); dyno chart; fault-code status decoding; optimised logging blocks | 1.1.0 (stable) | Free, closed source |
 | **ZF 6HP** | 6HP19A (09L/0AT), 6HP26A (09E), 6HP28AF (T04/0B6) TCUs. | Shift points, shift feel, lock-up (TCC), Tiptronic limits, shift programs and state tables; schedules found by structure; Z shown as output, engine or road speed; shift map and lock-up editors; ZF fault-code editor; shift torque report; full-load shift points from the engine's torque and part-load strategy with log replay; CRC-16 checksum; Stage 1 auto-tune (command line) | 1.0.12 (stable) | Closed source |
 | **ZF 8HP** | Gen1 (8K0/8K1/8R0927158…) and Gen2 VW-group TCUs. | Every parameter's location and shape taken from the calibration's pointer table; shift programs and converter-clutch tables; fault-code editor; per-block CRC-32 | 0.1.9 (early) | Closed source |
 | **ZF 5HP** | ZF 5HP19 (VW 01V) and 5HP24 (01L) TCUs. | Identification, CRC-16 checksum, the calibration's tables found by their structure; byte-swapped bench reads; K-line flashing (experimental, off) | 0.1.0 (early) | Free, open source ([bbear3d/ovtsuite-zf5hp](https://github.com/bbear3d/ovtsuite-zf5hp)) |
@@ -268,7 +268,7 @@ has been done on **real control units**, in cars or on the bench:
 | EDC15 / EDC16 fault-code (DTC) editor: switching codes off | ✅ Tested |
 | Fault code report (status decoding worked out from the EDC15 / EDC16 firmware) | ⚠️ Not yet checked against a car's codes |
 | Injector setup: PD injectors and nozzles, VP37 pump head and nozzles (experimental) | ⚠️ Not tested on a car |
-| Feature switches, end of injection, optimised logging blocks | ⚠️ File changes only, not yet confirmed on a car |
+| Function switches, end of injection, optimised logging blocks | ⚠️ File changes only, not yet confirmed on a car |
 | EDC15 map sets resized together | ⚠️ Not bench-tested |
 | ZF 8HP, Aisin TR-80SD | No flasher; file editing only |
 | macOS | ⚠️ Untested |
@@ -485,10 +485,10 @@ text or HTML.
 ### Engine tools
 
 <p align="center">
-  <img src="ovtsuite/data/help/images/tools-feature-switches.png" alt="Feature switches on an EDC16 file: the list of functions and the values cruise control changes" width="800">
+  <img src="ovtsuite/data/help/images/tools-function-switches.png" alt="Function switches on an EDC16 file: the list of functions and the values cruise control changes" width="800">
 </p>
 
-- **Feature switches** (EDC15 / EDC16): turn functions on and off, such as
+- **Function switches** (EDC15 / EDC16): turn functions on and off, such as
   cruise control, A/C type, EGR (on, cut when warm, off), the particulate
   filter, the wideband O2 sensor, the smoke limiter's input, MAP sensors from
   1 to 6 bar, traction-control torque requests, electric heater outputs and
@@ -645,9 +645,9 @@ exactly as they were.
   reads, your logs (as summaries) and the help pages.
 - **What it can do:**
   - open and highlight the tables it is talking about;
-  - explain a parameter, a change, a feature switch or a fault code;
+  - explain a parameter, a change, a function switch or a fault code;
   - summarise a log;
-  - plan injector changes, feature switches and gearbox shift points;
+  - plan injector changes, function switches and gearbox shift points;
   - build multi-step plans such as a stage 1.
 - **Proposals, never direct changes:**
   - every change is checked against the same safety rules as the auto-tune:
@@ -841,7 +841,7 @@ and the others are closed source.
   - `convert/` is the converter; `ai/`, `autotune/`, `project/` and
     `definitions/` are the AI assistant, the plan/target/validate spine,
     `.ovt` projects, and user definition files.
-  - The generic tool windows (feature switches, injector setup, dyno, fault
+  - The generic tool windows (function switches, injector setup, dyno, fault
     codes, logging blocks) are base files; what they know about a platform
     comes from its module.
   - `data/` holds the help pages, icons, licence texts and the base app's
