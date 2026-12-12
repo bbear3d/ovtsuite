@@ -10,6 +10,7 @@
 #   ./build_mac.sh                    # build for this Mac's architecture
 #   ./build_mac.sh --arch universal2  # one app for Apple silicon and Intel (see below)
 #   ./build_mac.sh --base-only        # no modules
+#   ./build_mac.sh --separate-modules # base app without modules + the module packages beside it
 #
 # First time on a Mac: ./setup_mac.sh --build   (checks the compiler, finds a Python,
 # makes the build environment; this script does the same itself when it is missing).
@@ -24,6 +25,9 @@
 #                   binary with lipo and names the ones that are not. Experimental.
 #   --modules LIST  module packages to build (comma-separated ids, default all)
 #   --base-only     no modules: only the base app
+#   --separate-modules  the app and the dmg carry NO module (as on Windows and Linux); each
+#                   module is built as its own package, dist/mac/module-installers/*.ovtmod
+#                   (full and checksum-only variants), installed from the app's Tools > Modules
 #   --unsigned      do not sign the module packages (development only; the app refuses
 #                   them unless OVT_ALLOW_UNSIGNED=1)
 #   --key FILE      the module signing key (default: $OVT_SIGNING_KEY, else ./signing/
@@ -60,7 +64,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-ARCH=native; MODULES=all; BASE_ONLY=0; UNSIGNED=0; KEY=""; SIGN=""; DMG=1
+ARCH=native; MODULES=all; BASE_ONLY=0; SEPARATE=0; UNSIGNED=0; KEY=""; SIGN=""; DMG=1
 SKIP_BUILD=0; REGEN=0; RUN_TESTS=0; UPDATE=0; PY="${BUILD_PYTHON:-}"; VENV=""
 ORIG_ARGS=("$@")
 
@@ -73,6 +77,7 @@ while [ $# -gt 0 ]; do
         --arch)         ARCH="${2:?--arch needs a value}"; shift ;;
         --modules)      MODULES="${2:?--modules needs a list}"; shift ;;
         --base-only)    BASE_ONLY=1 ;;
+        --separate-modules) SEPARATE=1 ;;
         --unsigned)     UNSIGNED=1 ;;
         --key)          KEY="${2:?--key needs a file}"; shift ;;
         --sign)         SIGN="${2:?--sign needs an identity}"; shift ;;
@@ -273,7 +278,7 @@ MACOS="$APP/Contents/MacOS"
 # (build.py installed them beside the one-folder build, which the bundle replaced)
 step "modules"
 rm -rf "$MACOS/modules"
-if [ "$BASE_ONLY" = 0 ]; then
+if [ "$BASE_ONLY" = 0 ] && [ "$SEPARATE" = 0 ]; then
     "$VPY" tools/build_modules.py install-into "$MACOS/modules" --packages dist/modules \
         --modules "$MODULES" --variant full
     # no Python source of a module may be in the bundle: compiled code only
@@ -287,6 +292,8 @@ if [ "$BASE_ONLY" = 0 ]; then
     [ -z "$srcs" ] || die "module source files in the bundle:
 $srcs"
     echo "   modules: $(ls "$MACOS/modules" | tr '\n' ' ') -- no .py source"
+elif [ "$SEPARATE" = 1 ]; then
+    echo "   (base app only: the modules are separate packages, dist/mac/module-installers)"
 else
     echo "   (base app only)"
 fi
