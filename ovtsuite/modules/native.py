@@ -145,8 +145,10 @@ json.dump(failed, open(out, "w"))
 
 def _cache_key(pkg: str, rel: str, data: bytes) -> str:
     import Cython
-    h = hashlib.sha256(("native/1|%s|%s|%s|%s|%s\0" % (
-        Cython.__version__, sys.version, sysconfig.get_platform(), pkg, rel)).encode())
+    # ARCHFLAGS: a macOS build for one architecture and one for both must not share files
+    h = hashlib.sha256(("native/1|%s|%s|%s|%s|%s|%s\0" % (
+        Cython.__version__, sys.version, sysconfig.get_platform(), pkg, rel,
+        os.environ.get("ARCHFLAGS", ""))).encode())
     h.update(_DRIVER.encode())
     h.update(data)
     return h.hexdigest()
@@ -169,6 +171,12 @@ def _signed_for_mac(compiled: Dict[str, bytes]) -> Dict[str, bytes]:
             p = os.path.join(d, os.path.basename(rel))
             with open(p, "wb") as fh:
                 fh.write(data)
+            if os.environ.get("OVTSUITE_ARCH") == "universal2":
+                got = subprocess.run(["lipo", "-archs", p], capture_output=True, text=True).stdout.split()
+                if sorted(got) != ["arm64", "x86_64"]:
+                    raise RuntimeError("%s was compiled for %s only, not universal2 (ARCHFLAGS=%r)"
+                                       % (rel, " ".join(got) or "an unknown architecture",
+                                          os.environ.get("ARCHFLAGS", "")))
             r = subprocess.run(["codesign", "--force", "--timestamp=none", "--sign", "-", p],
                                capture_output=True, text=True)
             if r.returncode != 0:

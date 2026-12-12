@@ -257,7 +257,7 @@ def native_tag(spec) -> str:
     (see :mod:`.package`), "" for one that ships source."""
     if not _package.is_native(spec):
         return ""
-    return "%s-%s" % (_package.python_tag(), _package.platform_tag())
+    return "%s-%s" % (_package.python_tag(), _package.build_platform_tag())
 
 
 def package_name(spec, variant: str) -> str:

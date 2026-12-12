@@ -90,7 +90,7 @@ SRC = os.path.join(ROOT, branding.PKG)
 # one per interpreter and platform: a closed module's package is compiled for
 # them, so a Linux build in the same checkout keeps its own stamps
 CACHE = os.path.join(ROOT, "build", ".cache", "modules-%s-%s.json" % (
-    package.python_tag(), package.platform_tag()))
+    package.python_tag(), package.build_platform_tag()))
 #: compiled module files by source hash (ovtsuite.modules.native)
 NATIVE_CACHE = os.path.join(ROOT, "build", ".cache", "native")
 DEFAULT_BASE = os.path.join(ROOT, "build", "base")

@@ -31,6 +31,8 @@
 #   --separate-modules  the app and the dmg carry NO module (as on Windows and Linux); each
 #                   module is built as its own package, dist/mac/module-installers/*.ovtmod
 #                   (full and checksum-only variants), installed from the app's Tools > Modules
+#                   (a --arch universal2 build compiles both slices and tags them
+#                   -macosx_universal2: one package for Apple silicon and Intel)
 #   --unsigned      do not sign the module packages (development only; the app refuses
 #                   them unless OVT_ALLOW_UNSIGNED=1)
 #   --key FILE      the module signing key (default: $OVT_SIGNING_KEY, else ./signing/

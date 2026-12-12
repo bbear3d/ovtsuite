@@ -122,6 +122,27 @@ def platform_tag() -> str:
     return plat.replace("-", "_").replace(".", "_")
 
 
+#: the platform tag of a macOS package whose compiled files hold both an arm64 and an
+#: x86_64 slice (build_mac.sh --arch universal2): either kind of Mac runs it
+UNIVERSAL2 = "macosx_universal2"
+
+
+def build_platform_tag() -> str:
+    """The platform tag a module package BUILT here is given: :func:`platform_tag`,
+    except that a macOS universal2 build (``OVTSUITE_ARCH=universal2``, set by
+    ``build_mac.sh``, which also compiles for both architectures) is tagged
+    :data:`UNIVERSAL2`."""
+    if sys.platform == "darwin" and os.environ.get("OVTSUITE_ARCH") == "universal2":
+        return UNIVERSAL2
+    return platform_tag()
+
+
+def platform_fits(tag: str) -> bool:
+    """Whether a package tagged ``tag`` runs on this machine: its own tag, or a
+    universal2 package on any Mac."""
+    return tag == platform_tag() or (tag == UNIVERSAL2 and platform_tag().startswith("macosx_"))
+
+
 _OS_WORDS = {"win_amd64": "Windows (64-bit)", "win32": "Windows (32-bit)",
              "win_arm64": "Windows (ARM)", "linux_x86_64": "Linux (x86-64)",
              "linux_aarch64": "Linux (ARM64)", "macosx_arm64": "macOS (Apple silicon)",
@@ -140,7 +161,7 @@ def incompatible(man: "Manifest") -> str:
     """"" when this interpreter can run ``man``'s code, else why not, in
     words for the user."""
     if (man.python and man.python != python_tag()) \
-            or (man.platform and man.platform != platform_tag()):
+            or (man.platform and not platform_fits(man.platform)):
         return ("this %s module package is built for %s, but this app runs %s "
                 "-- install the package built for it (its file name ends "
                 "-%s-%s%s)" % (man.name, tag_words(man.python, man.platform),
@@ -180,7 +201,7 @@ def name_fits(name: str) -> bool:
     """Whether a package called ``name`` can run here: untagged, or tagged
     for this interpreter and platform."""
     p = parse_name(name)
-    return p is not None and (not p[3] or (p[3], p[4]) == (python_tag(), platform_tag()))
+    return p is not None and (not p[3] or (p[3] == python_tag() and platform_fits(p[4])))
 
 
 def sha256(data: bytes) -> str:
@@ -405,7 +426,7 @@ def build(spec: "_api.ModuleSpec", src_root: str, out_path: str,
                    license=dict(spec.license), app=app,
                    built=datetime.datetime.now().isoformat(timespec="seconds"),
                    python=python_tag() if native else "",
-                   platform=platform_tag() if native else "")
+                   platform=build_platform_tag() if native else "")
     raw = man.to_bytes()
     sig = None
     if key_path:
