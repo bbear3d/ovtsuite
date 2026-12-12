@@ -37,6 +37,19 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 ARCHS = ("arm64", "x86_64")
 
+#: Packages that only run at build time (they compile the closed modules,
+#: freeze the app, install things) and are never collected into the app, so
+#: their single-architecture libraries are left as they are. Should one of them
+#: end up in the bundle anyway, ``build_mac.sh``'s own architecture check names it.
+BUILD_TOOLS = frozenset((
+    "cython", "setuptools", "pip", "wheel", "pyinstaller", "pyinstaller-hooks-contrib",
+    "altgraph", "macholib", "packaging", "pytest", "pluggy", "iniconfig",
+))
+
+
+def is_build_tool(name: str) -> bool:
+    return name.lower().replace("_", "-").replace(".", "-") in BUILD_TOOLS
+
 #: the first four bytes of a single-architecture 64-bit Mach-O file (little
 #: endian), and of a fat one (big endian, as ``lipo`` writes it)
 _THIN_MAGIC = (b"\xcf\xfa\xed\xfe",)
@@ -181,6 +194,9 @@ def universalize(site: str, check: bool = False) -> int:
             failed.append("%s %s: slices of both kinds in single files" % (name, version))
             continue
         want = other_arch(next(iter(have)))
+        if is_build_tool(name):
+            print("   %s %s: build tool, not bundled - left as it is" % (name, version))
+            continue
         print("   %s %s: %d file(s) %s only -> add %s"
               % (name, version, len(files), next(iter(have)), want))
         if check:
@@ -191,12 +207,13 @@ def universalize(site: str, check: bool = False) -> int:
                 failed.append("%s %s: no %s wheel of this version for Python %d.%d"
                               % (name, version, want, *sys.version_info[:2]))
                 continue
+            wname = os.path.basename(wheel)
             with zipfile.ZipFile(wheel) as z:
                 names = z.namelist()
                 for rel, _a in files:
                     member = wheel_member(names, rel)
                     if member is None:
-                        failed.append("%s %s: %s is not in the %s wheel" % (name, version, rel, want))
+                        failed.append("%s %s: %s is not in the wheel %s" % (name, version, rel, wname))
                         continue
                     other = os.path.join(tmp, "other-" + os.path.basename(rel))
                     with z.open(member) as src, open(other, "wb") as dst:
@@ -205,7 +222,11 @@ def universalize(site: str, check: bool = False) -> int:
                         failed.append("%s %s: %s has no %s slice in the %s wheel"
                                       % (name, version, rel, want, want))
                         continue
-                    merge(os.path.join(site, rel), other, want, tmp)
+                    target = os.path.join(site, rel)
+                    merge(target, other, want, tmp)
+                    if sorted(lipo_archs(target)) != sorted(ARCHS):
+                        failed.append("%s %s: %s still has only %s after the join"
+                                      % (name, version, rel, " ".join(lipo_archs(target))))
     for rel in unowned:
         failed.append("%s: no installed package owns it, so no wheel to take the other slice from" % rel)
     if failed:

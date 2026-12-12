@@ -70,3 +70,14 @@ def test_a_package_without_the_other_wheel_fails_and_is_named(monkeypatch, capsy
     assert U.universalize("site") == 1
     out = capsys.readouterr().out
     assert "cffi 1.17: no arm64 wheel" in out and "stray/x.so" in out
+
+
+def test_build_tools_are_left_alone(monkeypatch, capsys):
+    assert U.is_build_tool("Cython") and U.is_build_tool("pyinstaller_hooks_contrib")
+    assert not U.is_build_tool("numpy")
+    monkeypatch.setattr(U, "owned_files", lambda site: {})
+    monkeypatch.setattr(U, "thin_files",
+                        lambda site, owners: ({("Cython", "3.3"): [("Cython/_shared.abi3.so", "x86_64")]}, []))
+    monkeypatch.setattr(U, "download_wheel", lambda *a: (_ for _ in ()).throw(AssertionError("downloaded")))
+    assert U.universalize("site") == 0
+    assert "build tool" in capsys.readouterr().out
