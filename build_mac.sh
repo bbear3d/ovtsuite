@@ -23,6 +23,9 @@
 #                   universal2 needs a universal2 Python (python.org) and every compiled
 #                   library in the bundle to be universal2 too; the build checks each
 #                   binary with lipo and names the ones that are not. Experimental.
+#                   The build environment's libraries are made universal2 first
+#                   (tools/mac_universalize.py: pip downloads the other architecture's wheel
+#                   of each single-architecture package and joins the two with lipo).
 #   --modules LIST  module packages to build (comma-separated ids, default all)
 #   --base-only     no modules: only the base app
 #   --separate-modules  the app and the dmg carry NO module (as on Windows and Linux); each
@@ -215,10 +218,20 @@ if [ "${UPDATE:-0}" = 1 ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$want" 
     upgrade=()
     [ "${UPDATE:-0}" = 1 ] && upgrade=(--upgrade)
     "$VPY" -m pip install --quiet --upgrade pip
-    "$VPY" -m pip install ${upgrade[@]+"${upgrade[@]}"} "${REQ[@]}" ${EXTRA_DEPS[@]+"${EXTRA_DEPS[@]}"}
+    # ARCHFLAGS: a package pip has to compile (no wheel) is built for the target too
+    ARCHFLAGS="$ARCHFLAGS_WANT" "$VPY" -m pip install ${upgrade[@]+"${upgrade[@]}"} "${REQ[@]}" ${EXTRA_DEPS[@]+"${EXTRA_DEPS[@]}"}
     echo "$want" > "$stamp"
 else
     echo "   requirements unchanged - skipped (--update to refresh)"
+fi
+
+# pip installs the wheel of THIS Mac's architecture, and many packages (cffi, numpy ...)
+# publish no universal2 wheel: join each single-architecture library with the other
+# architecture's wheel (tools/mac_universalize.py; a no-op once every file holds both)
+if [ "$ARCH" = universal2 ] && [ "$SKIP_BUILD" = 0 ]; then
+    step "universal2 libraries"
+    "$VPY" tools/mac_universalize.py \
+        || die "some libraries could not be made universal2 (listed above); build arm64 and x86_64 separately instead"
 fi
 
 # ------------------------------------------------------------------ module signing key
@@ -330,7 +343,7 @@ while IFS= read -r f; do
 done < <(find "$APP" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -100 \))
 if [ "$bad" = 1 ]; then
     [ "$ARCH" = universal2 ] \
-        && die "some binaries are single-architecture: a universal2 build needs a universal2 wheel of each (pip download shows which are missing), or build arm64 and x86_64 separately"
+        && die "some binaries are single-architecture (listed above); tools/mac_universalize.py joins the libraries of installed packages, so these came from somewhere else -- build arm64 and x86_64 separately"
     die "binaries of the wrong architecture are in the bundle"
 fi
 echo "   every binary is $ARCH"

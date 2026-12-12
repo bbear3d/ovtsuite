@@ -76,6 +76,7 @@ BASE_FILES = [
     "tools/export_public.py", "tools/rename_package.py",
     "tools/make_file_icons.py", "tools/help_screenshots.py", "tools/help_shots/*",
     "tools/build_wiki.py", "tools/generate_layouts.py", "tools/build_search_index.py",
+    "tools/mac_universalize.py",
     "tests/conftest.py", "tests/mock_*.py", "tests/logtune_sim.py",
 ]
 
